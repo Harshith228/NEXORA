@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 from pathlib import Path
 from typing import Any, Callable, Iterator
@@ -14,8 +15,31 @@ from local_detect import LocalDetector, health_hint
 from queue_store import QueueStore
 from redact import redact_text
 from sender import Sender
+from _shared import UUID4_RE, stable_event_id
 
 MALFORMED_JSON_LINES = 0
+
+# Structural fields whose values are fully determined by strict formats. They are validated here and only then
+# left out of the payload-wide secret scan, because the entropy heuristic misreads them (an ISO timestamp such as
+# "2026-11-20T21:03:45Z" scores as "high entropy" for ~18 % of seconds, and every UUID would) — which silently
+# dropped legitimate payloads. Any value that does NOT match its strict format is still scanned.
+_STRUCTURAL_FORMATS = {
+    "event_time_utc": re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$"),
+    "payload_id": UUID4_RE,
+    "source_id": re.compile(r"^src-[0-9a-f]{12}$"),
+    "tenant_id": re.compile(r"^tenant-[a-z0-9-]{1,32}$"),
+    "collector_id": re.compile(r"^col-[a-z0-9-]{1,40}$"),
+    "collector_version": re.compile(r"^\d+\.\d+\.\d+$"),
+}
+
+
+def safety_scan(clean: dict[str, Any]) -> tuple[bool, list[str]]:
+    """Final payload-wide secret scan. Returns (blocked, rule_ids)."""
+    scannable = {k: v for k, v in clean.items()
+                 if not (k in _STRUCTURAL_FORMATS and isinstance(v, str) and _STRUCTURAL_FORMATS[k].match(v))}
+    serialized = json.dumps(scannable, sort_keys=True)
+    checked, rules = redact_text(serialized)
+    return checked != serialized, rules
 
 
 def _safe_blocked_value(value: Any) -> Any:
@@ -119,6 +143,8 @@ class TelemetryCollector:
                     "category": event["category"],
                     "alert_context": event["alert_context"],
                     "health_state": health_hint(metrics, [event]),
+                    # was silently dropped here before (the detector sets it for db/service events)
+                    "affected_services": event.get("affected_services"),
                 }
             )
         if redactions:
@@ -134,23 +160,25 @@ class TelemetryCollector:
 
         accepted: list[dict[str, Any]] = []
         for descriptor in descriptors:
-            payload_id = self.store.reserve_payload_id()
-            if descriptor.get("secret_redaction") and raw_line is not None and redacted_line is not None:
-                write_redaction_audit(payload_id, raw_line, redacted_line, path=self.audit_path)
             candidate = build_payload(
                 host,
                 event_time,
                 descriptor.get("metrics"),
-                payload_id=payload_id,
+                payload_id="",
                 category=descriptor["category"],
                 event=descriptor.get("event"),
                 health_state=descriptor.get("health_state"),
                 alert_context=descriptor.get("alert_context"),
+                affected_services=descriptor.get("affected_services"),
             )
+            # deterministic UUIDv4-shaped id: same logical event -> same id (retries, restarts, replays)
+            payload_id = stable_event_id(str(candidate.get("collector_id", "")), candidate)
+            candidate["payload_id"] = payload_id
+            if descriptor.get("secret_redaction") and raw_line is not None and redacted_line is not None:
+                write_redaction_audit(payload_id, raw_line, redacted_line, path=self.audit_path)
             clean, dropped = apply_allowlist(candidate)
-            serialized = json.dumps(clean, sort_keys=True)
-            checked, safety_redactions = redact_text(serialized)
-            if checked != serialized:
+            blocked, safety_redactions = safety_scan(clean)
+            if blocked:
                 self.blocked_count += 1
                 safe_blocked = _safe_blocked_value(clean)
                 append_entry(
@@ -201,6 +229,7 @@ class TelemetryCollector:
 
 def main() -> None:
     """Run the collector until Ctrl+C requests a clean shutdown."""
+    config.require_safe_config()
     collector = TelemetryCollector()
     stop_event = threading.Event()
     try:

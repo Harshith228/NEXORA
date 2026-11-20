@@ -11,12 +11,12 @@ from redact import redact_text
 
 
 def test_credentials_and_identifiers_are_redacted() -> None:
-    raw = "password=Abc@123 api_key=sk-live-9f2c81 token=eyJhbGciOi.abc.def user=rahul ip=10.0.0.7 mail=x@y.com"
+    raw = "password=Abc@123 api_key=sk-live-9f2c81 token=eyJhbGciOi.abc.def user=demo.user ip=10.0.0.7 mail=x@y.com"
     clean, rules = redact_text(raw)
     assert "Abc@123" not in clean
     assert "sk-live-9f2c81" not in clean
     assert "eyJhbGciOi" not in clean
-    assert "rahul" not in clean
+    assert "demo.user" not in clean
     assert "10.0.0.7" not in clean
     assert "x@y.com" not in clean
     assert {"password", "api_key", "token", "user", "ipv4", "email"}.issubset(set(rules))

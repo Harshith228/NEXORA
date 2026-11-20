@@ -23,9 +23,9 @@ def _float_env(name: str, default: float) -> float:
 
 INGEST_URL: str = os.getenv("INGEST_URL", "http://127.0.0.1:8000/ingest")
 HEARTBEAT_URL: str = os.getenv("HEARTBEAT_URL", "http://127.0.0.1:8000/heartbeat")
-API_KEY: str = os.getenv("API_KEY", "dev-key-change-me")
-TENANT_ID: str = os.getenv("TENANT_ID", "city-hospital")
-COLLECTOR_ID: str = os.getenv("COLLECTOR_ID", "col-01")
+API_KEY: str = os.getenv("API_KEY", "dev-key-change-me")          # legacy dummy-ingest transport only
+TENANT_ID: str = os.getenv("TENANT_ID", "tenant-dev")              # matches the contract ^tenant-[a-z0-9-]{1,32}$
+COLLECTOR_ID: str = os.getenv("COLLECTOR_ID", "col-dev-01")        # matches the contract ^col-[a-z0-9-]{1,40}$
 COLLECTOR_VERSION: str = os.getenv("COLLECTOR_VERSION", "0.1.0")
 SOURCE_SALT: str = os.getenv("SOURCE_SALT", "change-me")
 SOURCE_TZ: str = os.getenv("SOURCE_TZ", "Asia/Kolkata")
@@ -55,3 +55,23 @@ FAILED_LOGIN_THRESHOLD: int = _int_env("FAILED_LOGIN_THRESHOLD", 5)
 ANOMALY_Z: float = _float_env("ANOMALY_Z", 3.0)
 BASELINE_MIN_SAMPLES: int = _int_env("BASELINE_MIN_SAMPLES", 20)
 FORCE_OFFLINE_FLAG: str = os.getenv("FORCE_OFFLINE_FLAG", "data/FORCE_OFFLINE_FLAG")
+ALLOW_DEV_DEFAULTS: bool = os.getenv("ALLOW_DEV_DEFAULTS", "").strip().lower() in {"1", "true", "yes", "on"}
+
+DEFAULT_SECRETS = {"SOURCE_SALT": "change-me", "API_KEY": "dev-key-change-me"}
+
+
+def unsafe_defaults() -> list[str]:
+    """Names of settings still holding a well-known default secret (re-read from the environment)."""
+    return [name for name, default in DEFAULT_SECRETS.items() if os.getenv(name, default) == default]
+
+
+def require_safe_config() -> None:
+    """Refuse to start with well-known default secrets unless ALLOW_DEV_DEFAULTS=1 (mock/dev scripts only)."""
+    if os.getenv("ALLOW_DEV_DEFAULTS", "").strip().lower() in {"1", "true", "yes", "on"}:
+        return
+    bad = unsafe_defaults()
+    if bad:
+        raise SystemExit(
+            "refusing to start: default value for " + ", ".join(bad)
+            + " — set real values (or ALLOW_DEV_DEFAULTS=1 for local mock/dev runs only)"
+        )

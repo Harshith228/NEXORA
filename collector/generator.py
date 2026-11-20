@@ -53,7 +53,7 @@ def inject(scenario: str, rng: random.Random, stream_path: str = STREAM_PATH) ->
     """Append one of the documented demo failure scenarios."""
     now = datetime.now(timezone.utc)
     if scenario == "secret":
-        record = make_record("srv-app-01", rng, log_line="auth ok user=rahul password=Abc@123 api_key=sk-live-9f2c81 token=eyJhbGciOi.abc.def")
+        record = make_record("srv-app-01", rng, log_line="auth ok user=demo.user password=Abc@123 api_key=sk-live-9f2c81 token=eyJhbGciOi.abc.def")
         append_record(record, stream_path)
         print(f"Appended secret scenario to {stream_path}")
     elif scenario == "cpu":

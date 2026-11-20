@@ -128,7 +128,7 @@ def test_end_to_end_normal_records_and_secret_are_acked_without_raw_leaks(monkey
         finally:
             connection.close()
         egress_text = egress.read_text(encoding="utf-8")
-        for secret in ("Abc@123", "sk-live-9f2c81", "eyJhbGciOi.abc.def", "rahul"):
+        for secret in ("Abc@123", "sk-live-9f2c81", "eyJhbGciOi.abc.def", "demo.user"):
             assert secret not in queued_json
             assert secret not in egress_text
         assert any(payload.get("event", {}).get("type") == "secret_redacted" for payload in app.extensions["received_payloads"])

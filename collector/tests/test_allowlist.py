@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import json
 import sys
 from pathlib import Path
@@ -17,7 +18,7 @@ from redact import redact_text
 def _candidate(**updates: object) -> dict[str, object]:
     payload: dict[str, object] = {
         "payload_id": "col-01-000001",
-        "tenant_id": "city-hospital",
+        "tenant_id": "tenant-dev",
         "collector_id": "col-01",
         "collector_version": "0.1.0",
         "source_id": "src-12345678",
@@ -49,12 +50,14 @@ def test_wrong_type_and_out_of_range_values_are_dropped() -> None:
     assert {"metrics.cpu_pct", "metrics.mem_pct", "event.count"}.issubset(fields)
 
 
-def test_source_id_is_pseudonymous_and_eight_hex_characters() -> None:
+def test_source_id_is_pseudonymous_and_twelve_hex_characters() -> None:
+    # 12 hex characters: the shared egress contract requires ^src-[0-9a-f]{12}$ (was 8)
     host = "srv-app-01"
     payload = build_payload(host, "2026-11-20T10:20:15Z", {"cpu_pct": 34.0})
     clean, _ = apply_allowlist(payload)
-    expected = hashlib.sha256((config.SOURCE_SALT + host).encode()).hexdigest()[:8]
+    expected = hashlib.sha256((config.SOURCE_SALT + host).encode()).hexdigest()[:12]
     assert clean["source_id"] == f"src-{expected}"
+    assert re.fullmatch(r"src-[0-9a-f]{12}", clean["source_id"])
     serialized = str(clean)
     for hostname in ("srv-app-01", "srv-db-01", "router-01"):
         assert hostname not in serialized

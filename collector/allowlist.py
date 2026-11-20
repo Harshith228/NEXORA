@@ -63,9 +63,9 @@ _UTC_TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$")
 
 
 def source_id_for_host(host: str, salt: str | None = None) -> str:
-    """Return an 8-hex pseudonymous identifier without exposing the hostname."""
+    """Return a 12-hex pseudonymous identifier (contract: ^src-[0-9a-f]{12}$) without exposing the hostname."""
     digest = hashlib.sha256(((config.SOURCE_SALT if salt is None else salt) + host).encode("utf-8")).hexdigest()
-    return f"src-{digest[:8]}"
+    return f"src-{digest[:12]}"
 
 
 def build_payload(

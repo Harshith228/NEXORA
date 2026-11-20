@@ -20,7 +20,7 @@ KNOWN_SECRETS = (
     ("generator_password", "Abc@123"),
     ("generator_api_key", "sk-live-9f2c81"),
     ("generator_jwt", "eyJhbGciOi.abc.def"),
-    ("generator_username", "rahul"),
+    ("generator_username", "demo.user"),
     ("generator_ip", "10.0.0.7"),
 )
 

@@ -18,9 +18,11 @@ _STATUSES = {"queued", "sent", "retried", "acked", "blocked", "rejected"}
 _APPEND_STATE: dict[Path, tuple[int, str, int]] = {}
 
 
-def _canonical_json(value: Any) -> str:
+def _canonical_json(value: Any) -> str:  # kept as the local name; delegates to the shared contract
     """Serialize a value deterministically for integrity hashing."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    # identical bytes to shared.contract.canonical_json (what is sent and what the SaaS hashes)
+    from _shared import canonical_json
+    return canonical_json(value)
 
 
 def _last_state(path: Path) -> tuple[int, str]:

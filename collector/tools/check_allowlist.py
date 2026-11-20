@@ -10,7 +10,7 @@ from redact import redact_text  # noqa: E402
 
 candidate = {
     "payload_id": "col-01-000001",
-    "tenant_id": "city-hospital",
+    "tenant_id": "tenant-dev",
     "collector_id": "col-01",
     "collector_version": "0.1.0",
     "source_id": "src-1a2b3c4d",
@@ -23,7 +23,7 @@ candidate = {
     "alert_context": "cpu 3.1 sigma above local baseline (mean 35, now 82)",
     # fields below must be dropped
     "hostname": "srv-app-01",
-    "log_line": "auth ok user=rahul password=Abc@123",
+    "log_line": "auth ok user=demo.user password=Abc@123",
 }
 
 failed = False
@@ -37,7 +37,7 @@ for bad in ("hostname", "log_line"):
         failed = True
 
 blob = json.dumps(clean)
-for leak in ("srv-app-01", "Abc@123", "rahul"):
+for leak in ("srv-app-01", "Abc@123", "demo.user"):
     if leak in blob:
         print(f"FAIL: leak found in payload: {leak}")
         failed = True
