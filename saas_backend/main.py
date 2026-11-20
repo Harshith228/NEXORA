@@ -101,6 +101,9 @@ def create_app(settings: Settings) -> FastAPI:
     app.state.migration = migration
     app.state.lifecycle_last = None
     app.state.login_limiter = LoginRateLimiter(settings.login_ip_max_failures, settings.login_ip_window_s)
+    # same sliding-window limiter, counting EVERY attempt: registration per client address, ingest per collector
+    app.state.register_limiter = LoginRateLimiter(settings.register_ip_max, settings.register_ip_window_s)
+    app.state.ingest_limiter = LoginRateLimiter(settings.ingest_max_per_window, settings.ingest_window_s)
     app.state.notification_providers = dict(PROVIDERS)          # replaceable (tests, future Slack/Teams)
     app.state.dispatch_once = lambda: dispatch_pending(SessionLocal, utcnow(), settings,
                                                        app.state.notification_providers)

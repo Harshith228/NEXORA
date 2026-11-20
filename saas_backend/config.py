@@ -80,6 +80,10 @@ class Settings:
     login_lockout_minutes: float = 15
     login_ip_max_failures: int = 20          # failed logins per client address per window
     login_ip_window_s: float = 600
+    register_ip_max: int = 20                 # collector registration attempts per client address per window
+    register_ip_window_s: float = 600
+    ingest_max_per_window: int = 600          # ingest requests per collector per window (each carries <= 500 events)
+    ingest_window_s: float = 60
     password_reset_minutes: float = 30
     invitation_ttl_hours: float = 72         # human-user invitations (single use)
     registration_verify_hours: float = 24    # self-registration e-mail verification links (single use)
@@ -145,6 +149,10 @@ class Settings:
             login_lockout_minutes=float(e.get("SAAS_LOGIN_LOCKOUT_MINUTES", "15")),
             login_ip_max_failures=int(e.get("SAAS_LOGIN_IP_MAX_FAILURES", "20")),
             login_ip_window_s=float(e.get("SAAS_LOGIN_IP_WINDOW_S", "600")),
+            register_ip_max=int(e.get("SAAS_REGISTER_IP_MAX", "20")),
+            register_ip_window_s=float(e.get("SAAS_REGISTER_IP_WINDOW_S", "600")),
+            ingest_max_per_window=int(e.get("SAAS_INGEST_MAX_PER_WINDOW", "600")),
+            ingest_window_s=float(e.get("SAAS_INGEST_WINDOW_S", "60")),
             password_reset_minutes=float(e.get("SAAS_PASSWORD_RESET_MINUTES", "30")),
             invitation_ttl_hours=float(e.get("SAAS_INVITATION_TTL_HOURS", "72")),
             registration_verify_hours=float(e.get("SAAS_REGISTRATION_VERIFY_HOURS", "24")),

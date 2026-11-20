@@ -33,8 +33,19 @@ class ReconcileRequest(BaseModel):
     event_ids: list[str] = Field(max_length=10000)
 
 
+def _rate_limited(db: Session, limiter, key: str, tenant_id: str | None, collector_id: str | None, endpoint: str):
+    """429 + Retry-After when `key` exceeded its window; otherwise count this attempt. Refusals are audited."""
+    wait = limiter.retry_after(key)
+    if wait:
+        db.add(IngestAudit(tenant_id=tenant_id, collector_id=collector_id, endpoint=endpoint, outcome="rejected",
+                           detail="rate limited"))
+        db.commit()
+        raise HTTPException(429, "too many requests", headers={"Retry-After": str(int(wait) + 1)})
+    limiter.failure(key)
+
+
 @router.post("/collectors/register")
-def register(req: RegisterRequest, db: Session = Depends(get_db)):
+def register(req: RegisterRequest, request: Request, db: Session = Depends(get_db)):
     """Exchange a tenant enrollment token for a per-collector credential (returned once).
 
     The token must belong to the requested tenant, be unrevoked, unexpired and within its usage limit, and the
@@ -42,6 +53,8 @@ def register(req: RegisterRequest, db: Session = Depends(get_db)):
     The usage counter is incremented atomically (conditional UPDATE) so concurrent registrations cannot exceed
     max_uses. Every attempt is recorded in collector_registrations; rejections return one generic 401.
     """
+    _rate_limited(db, request.app.state.register_limiter,
+                  f"ip:{request.client.host if request.client else 'unknown'}", None, None, "/api/v1/collectors/register")
     now = utcnow()
     h = hash_token(req.enrollment_token)
     enr = db.get(EnrollmentToken, h)
@@ -148,6 +161,7 @@ def _too_large(db: Session, col: Collector, endpoint: str, err: PayloadTooLarge)
 @router.post("/ingest")
 async def ingest(request: Request, col: Collector = Depends(require_collector), db: Session = Depends(get_db)):
     st = request.app.state.settings
+    _rate_limited(db, request.app.state.ingest_limiter, f"col:{col.id}", col.tenant_id, col.id, "/api/v1/ingest")
     try:
         body = await read_limited(request, st.max_ingest_bytes)
     except PayloadTooLarge as e:
