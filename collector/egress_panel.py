@@ -92,6 +92,27 @@ load(); setInterval(load,2000);
 </body></html>"""
 
 
+_ONBOARDING_PAGE = r"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Collector onboarding</title>
+<style>body{margin:0;padding:24px;background:#0b1220;color:#e6eef9;font:14px/1.45 system-ui,Segoe UI,sans-serif}
+table{border-collapse:collapse;width:100%;max-width:1000px}td,th{border-bottom:1px solid #26364d;padding:8px;text-align:left;vertical-align:top}
+.PASS{color:#3ddc97}.FAIL{color:#ff657a}.WARN{color:#ffd166}.SIMULATED{color:#8ab4ff}.muted{color:#9db0c9}</style></head>
+<body><h1>Collector onboarding</h1><div id="head" class="muted">Loading…</div><table id="t"></table>
+<p class="muted">Read-only. Run <code>python -m onboarding.onboard</code> to refresh. The report never contains secrets, raw data or hostnames.</p>
+<script>
+fetch('/api/onboarding').then(r=>r.json()).then(r=>{
+  const head=document.getElementById('head'), t=document.getElementById('t');
+  if(!r.available){head.textContent='No onboarding report yet.';return;}
+  head.textContent=`${r.collector_id} · ${r.tenant_id} · ${r.generated_at} · ${r.ok?'READY':'NOT READY'}`;
+  t.innerHTML='<tr><th>Step</th><th>Status</th><th>Detail</th><th>Fix</th></tr>';
+  for(const s of r.steps){const tr=document.createElement('tr');
+    for(const [v,c] of [[s.step,''],[s.status,s.status],[s.detail,''],[s.status==='PASS'?'':s.hint,'muted']]){const td=document.createElement('td');td.textContent=v;if(c)td.className=c;tr.append(td);}
+    t.append(tr);}
+});
+</script></body></html>"""
+
+
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
     """Load valid JSON objects from a JSONL file, ignoring malformed lines."""
     if not path.exists():
@@ -262,6 +283,19 @@ def create_app(data_dir: str | Path | None = None) -> Flask:
         return {"available": True, "checked": len(results), "matched": sum(r["result"] == "match" for r in results),
                 "mismatched": sum(r["result"] == "mismatch" for r in results),
                 "not_found": sum(r["result"] == "not_found" for r in results), "results": results}
+
+    @app.get("/api/onboarding")
+    def onboarding_report() -> Any:
+        """Latest onboarding checklist (python -m onboarding.onboard). Contains no secrets, raw data or hostnames."""
+        path = root / "onboarding_report.json"
+        if not path.exists():
+            return jsonify({"available": False})
+        return jsonify({"available": True, **json.loads(path.read_text(encoding="utf-8"))})
+
+    @app.get("/onboarding")
+    def onboarding_page() -> str:
+        """Read-only rendering of the latest onboarding report."""
+        return render_template_string(_ONBOARDING_PAGE)
 
     @app.get("/api/chain")
     def chain() -> Any:

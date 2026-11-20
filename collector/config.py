@@ -63,6 +63,7 @@ CREDENTIAL_PATH: str = os.getenv("CREDENTIAL_PATH", "data/credential.json")
 ENROLLMENT_TOKEN: str = os.getenv("ENROLLMENT_TOKEN", "")              # one-time; only used when not enrolled yet
 COLLECTOR_ENVIRONMENT: str = os.getenv("COLLECTOR_ENVIRONMENT", "").strip().lower()
 BATCH_SIZE: int = _int_env("BATCH_SIZE", 50)
+LOG_TAIL_PATHS: str = os.getenv("LOG_TAIL_PATHS", "")                 # opt-in: host=path;host=path (read-only)
 
 DEFAULT_SECRETS = {"SOURCE_SALT": "change-me", "API_KEY": "dev-key-change-me"}
 

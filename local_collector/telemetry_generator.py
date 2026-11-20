@@ -43,6 +43,7 @@ class SimHost:
     phase: float = 0.0
     noise: dict = field(default_factory=dict)
     disk: float = 0.0
+    disk_extra: float = 0.0
 
     def __post_init__(self) -> None:
         self.ip = f"10.{self.rng.randint(0, 40)}.{self.rng.randint(0, 255)}.{self.rng.randint(2, 254)}"
@@ -98,6 +99,11 @@ class TelemetryGenerator:
         cpu = cpu_b + 6 * math.sin(2 * math.pi * t / 300 + h.phase) + h._ar("cpu", 2.0)
         mem = mem_b + 2.5 * math.sin(2 * math.pi * t / 600 + h.phase) + h._ar("mem", 0.6, 0.9)
         h.disk = min(99.0, h.disk + h.rng.uniform(0, 0.0015))
+        # gradual disk growth: a persistent extra that climbs while active and decays back afterwards (recovery)
+        if sc.intensity("disk_growth", h.hostname) > 0:
+            h.disk_extra = min(45.0, getattr(h, "disk_extra", 0.0) + 0.085)
+        else:
+            h.disk_extra = max(0.0, getattr(h, "disk_extra", 0.0) - 0.25)
         net = net_b * (1 + 0.2 * math.sin(2 * math.pi * t / 240 + h.phase)) + h._ar("net", net_b * 0.04)
         lat = lat_b + abs(h._ar("lat", 2.5, 0.6))
         loss = max(0.0, loss_b + h._ar("loss", 0.03, 0.5))
@@ -112,6 +118,11 @@ class TelemetryGenerator:
             cpu = _blend(cpu, 95 + h.rng.uniform(-1.5, 1.5), k)
             mem = _blend(mem, 91 + h.rng.uniform(-1, 1), k)
             app = _blend(app, 4000 + h.rng.uniform(-400, 400), k)
+        disk = min(99.0, h.disk + h.disk_extra)
+        k = sc.intensity("disk_full", h.hostname)
+        disk = _blend(disk, 96 + h.rng.uniform(-0.5, 0.5), k)
+        k = sc.intensity("app_slow", h.hostname)
+        app = _blend(app, 2500 + h.rng.uniform(-250, 250), k)
         k = sc.intensity("latency", h.hostname)
         lat = _blend(lat, 300 + h.rng.uniform(-40, 40), k)
         k = sc.intensity("packet_loss", h.hostname)
@@ -130,7 +141,7 @@ class TelemetryGenerator:
             "kind": "metric", "ts": ts, "hostname": h.hostname, "ip": h.ip,
             "cpu_pct": round(min(100.0, max(0.0, cpu)), 2),
             "mem_pct": round(min(100.0, max(0.0, mem)), 2),
-            "disk_pct": round(h.disk, 2),
+            "disk_pct": round(min(99.0, max(0.0, disk)), 2),
             "net_mbps": round(max(0.0, net), 2),
             "latency_ms": round(max(0.0, lat), 2),
             "packet_loss_pct": round(min(100.0, max(0.0, loss)), 3),

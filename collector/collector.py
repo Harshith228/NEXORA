@@ -237,6 +237,10 @@ class TelemetryCollector:
                 daemon=True,
             )
             sender_thread.start()
+        from log_tail import from_config as log_tailer
+        tailer = log_tailer()
+        if tailer is not None:                                   # opt-in: customer-environment log lines
+            threading.Thread(target=tailer.run, args=(stopper,), name="collector-log-tail", daemon=True).start()
         try:
             while not stopper.is_set():
                 if self.poll_once() == 0:

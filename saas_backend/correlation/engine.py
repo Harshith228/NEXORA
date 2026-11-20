@@ -162,6 +162,9 @@ RULES: list[Rule] = [
          ("REVIEW_WORKLOAD",)),
     Rule("R-DSK-01", frozenset({"disk_pct"}), "Disk capacity pressure", "Disk usage is growing abnormally.",
          ("EXPAND_DISK",)),
+    Rule("R-NET-04", frozenset({"net_mbps"}), "Network throughput collapse",
+         "Throughput fell far below its baseline — a link, upstream dependency or traffic source failed.",
+         ("CHECK_CONNECTIVITY",)),
 ]
 COLLECTOR_RULE = Rule("R-COL-01", frozenset(), "Collector offline — telemetry gap",
                       "The collector process, its host or its network path to SaaS is unavailable.",

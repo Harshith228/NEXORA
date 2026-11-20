@@ -15,6 +15,14 @@ CATALOG = {
                   "description": "Drives CPU on one host to ~95%."},
     "memory_spike": {"label": "Memory spike", "scope": "host", "duration": 90,
                      "description": "Drives memory on one host to ~92%."},
+    "disk_growth": {"label": "Gradual disk growth", "scope": "host", "duration": 300,
+                    "description": "Disk usage on one host climbs slowly (~+5 points/minute) — a slow leak that a "
+                                   "short rolling baseline would learn; detected by the slow-drift check."},
+    "disk_full": {"label": "Disk threshold breach", "scope": "host", "duration": 90,
+                  "description": "Disk usage on one host jumps to ~96% (above the 'poor' threshold)."},
+    "app_slow": {"label": "Application response degradation", "scope": "host", "duration": 90,
+                 "description": "Application response time rises to ~2.5 s without a CPU or memory signal (a slow "
+                                "dependency)."},
     "latency": {"label": "Network latency increase", "scope": "all", "duration": 90,
                 "description": "Raises network latency to ~300 ms on every host of this collector."},
     "packet_loss": {"label": "Packet loss", "scope": "all", "duration": 90,
