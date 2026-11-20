@@ -16,6 +16,9 @@ export default defineConfig(({ mode }) => {
   const ca = fs.existsSync(caPath) ? fs.readFileSync(caPath) : undefined
   return {
     plugins: [react(), tailwindcss()],
+    // each of the three apps keeps its own dependency cache (they run side by side in development)
+    cacheDir: 'node_modules/.vite-app',
+    define: { 'import.meta.env.VITE_NEXORA_APP': JSON.stringify('app') },
     build: { chunkSizeWarningLimit: 1200 },
     server: {
       port: 5173,

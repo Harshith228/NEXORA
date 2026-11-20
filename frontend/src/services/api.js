@@ -1,6 +1,8 @@
 // Central SaaS API client (Tier 2 only). Tenant scope is decided server-side from the JWT.
 // The base URL is configurable (VITE_API_BASE); by default the Vite dev proxy forwards /api over verified TLS.
 // NOTE: this SaaS app has NO client for the collectors' local consoles — raw telemetry is never fetched here.
+import { APP } from './appContext'
+
 export const API_BASE = (import.meta.env.VITE_API_BASE || '/api/v1').replace(/\/$/, '')
 export const LOCAL_CONSOLE_URL = (import.meta.env.VITE_LOCAL_CONSOLE_URL || 'http://localhost:5174').replace(/\/$/, '')
 
@@ -8,9 +10,11 @@ export const LOCAL_CONSOLE_URL = (import.meta.env.VITE_LOCAL_CONSOLE_URL || 'htt
 // HttpOnly + Secure + SameSite=Strict cookie scoped to /api/v1/auth that JavaScript cannot read. A page reload
 // restores the session by calling /auth/refresh. Only non-secret profile data is kept in localStorage.
 const LEGACY_TOKEN_KEY = 'nexora.token'
-const USER_KEY = 'nexora.user'
-const TENANT_KEY = 'nexora.tenant' // only used by the platform operator
-const CSRF = { 'X-Requested-With': 'nexora' }
+// each application keeps its own cached profile (sessions are independent per app)
+const USER_KEY = APP === 'app' ? 'nexora.user' : `nexora.user.${APP}`
+const TENANT_KEY = APP === 'app' ? 'nexora.tenant' : `nexora.tenant.${APP}` // only used by the platform operator
+// X-Nexora-App selects this application's refresh cookie / token audience on the server
+const CSRF = { 'X-Requested-With': 'nexora', 'X-Nexora-App': APP }
 
 function safeGet(k) { try { return localStorage.getItem(k) } catch { return null } }
 function safeSet(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v) } catch { /* ignore */ } }
@@ -49,6 +53,13 @@ const NOTICE_KEY = 'nexora.notice'
 export function markSessionExpired() { try { sessionStorage.setItem(NOTICE_KEY, 'session_expired') } catch { /* ignore */ } }
 export function takeNotice() {
   try { const v = sessionStorage.getItem(NOTICE_KEY); sessionStorage.removeItem(NOTICE_KEY); return v } catch { return null }
+}
+
+// Session gone: the onboarding site signs people in; applications restart the handoff from there.
+async function onSessionLost() {
+  if (APP === 'onboard') { window.location.href = '/login'; return }
+  const { startLogin } = await import('./handoff')
+  await startLogin(window.location.pathname)
 }
 
 export async function logout() {
@@ -97,7 +108,7 @@ export async function api(path, { method = 'GET', body, tenantOverride, signal, 
     }
     session.clear()
     markSessionExpired()
-    window.location.href = '/login'
+    await onSessionLost()
   }
   const data = await res.json().catch(() => ({}))
   if (!res.ok) throw new ApiError(res.status, typeof data.detail === 'string' ? data.detail : res.statusText)

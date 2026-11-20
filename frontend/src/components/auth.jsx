@@ -2,10 +2,12 @@ import { Children, useId, useState } from 'react'
 import { motion } from 'framer-motion'
 import { AlertCircle, Check, Eye, EyeOff, Fingerprint, Lock, Radar, ServerCog, ShieldCheck, X } from 'lucide-react'
 import { ThemeToggle } from './ui'
+import { APP } from '../services/appContext'
 
 // Role-based landing page after sign-in. The backend still enforces every permission; this only picks a sensible
 // first screen for each role.
 export function homeFor(user) {
+  if (APP === 'onboard') return user?.role === 'applicant' ? '/request-access' : '/continue'
   switch (user?.role) {
     case 'platform_operator': return '/fleet-analytics'     // central platform dashboard (all customers)
     case 'incident_responder': return '/incidents'

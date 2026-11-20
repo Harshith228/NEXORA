@@ -2,22 +2,16 @@ import React, { Suspense, lazy, useEffect, useState } from 'react'
 import ReactDOM from 'react-dom/client'
 import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import './styles/index.css'
-import { markSessionExpired, refreshSession, session } from './services/api'
+import { session } from './services/api'
+import { AuthCallback, RequireSession, StartLogin, ToOnboard } from './components/handoffRoutes'
+import { APP_URLS } from './services/appContext'
 import { initTheme } from './services/theme'
 import AppShell from './layouts/AppShell'
 import { LoadingSkeleton } from './components/ds'
-import Login from './pages/Login'
-const ForgotPassword = lazy(() => import('./pages/ForgotPassword'))
-const ResetPassword = lazy(() => import('./pages/ResetPassword'))
-const AcceptInvite = lazy(() => import('./pages/AcceptInvite'))
 const Organizations = lazy(() => import('./pages/Organizations'))
 const UsersAccess = lazy(() => import('./pages/UsersAccess'))
-const Devices = lazy(() => import('./pages/Devices'))
 const Account = lazy(() => import('./pages/Account'))
-const Register = lazy(() => import('./pages/Register'))
-const VerifyEmail = lazy(() => import('./pages/VerifyEmail'))
 const AccessRequests = lazy(() => import('./pages/AccessRequests'))
-const RequestAccess = lazy(() => import('./pages/RequestAccess'))
 const CommandCenter = lazy(() => import('./pages/CommandCenter'))
 const Infrastructure = lazy(() => import('./pages/Infrastructure'))
 const SourceDetail = lazy(() => import('./pages/SourceDetail'))
@@ -39,25 +33,18 @@ const NotificationDeliveries = lazy(() => import('./pages/NotificationDeliveries
 initTheme()
 
 // On a fresh page load the in-memory access token is empty: restore the session from the HttpOnly refresh cookie.
-function RequireAuth({ children }) {
-  const location = useLocation()
-  const [state, setState] = useState(session.token ? 'ok' : 'checking')
-  useEffect(() => {
-    if (state === 'checking') {
-      refreshSession().then((ok) => {
-        // a cached profile without a valid refresh cookie means the session expired (not a first visit)
-        if (!ok && session.user) { session.clear(); markSessionExpired() }
-        setState(ok ? 'ok' : 'anonymous')
-      })
-    }
-  }, [state])
-  if (state === 'checking') return <div className="p-6"><LoadingSkeleton rows={6} h={36} /></div>
-  return state === 'ok' ? children : <Navigate to="/login" replace state={{ from: location.pathname + location.search }} />
+// Sign-in lives on the unified onboarding site; this app restores its own session or starts the handoff.
+const RequireAuth = RequireSession
+
+/** Collector management moved to the NEXORA Collector application (strict split). */
+function ToCollectorApp() {
+  useEffect(() => { window.location.replace(`${APP_URLS.collector}/devices`) }, [])
+  return <div className="p-6 text-sm text-muted">Opening NEXORA Collector…</div>
 }
 
 // Accounts without an organisation ("applicant") never enter the monitoring app; the backend refuses them anyway.
 function MemberOnly({ children }) {
-  return session.user?.role === 'applicant' ? <Navigate to="/request-access" replace /> : children
+  return session.user?.role === 'applicant' ? <ToOnboard /> : children
 }
 
 // route-level code splitting: each page is its own chunk
@@ -68,14 +55,12 @@ ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
     <BrowserRouter>
       <Routes>
-        <Route path="/login" element={<Login />} />
-        <Route path="/forgot-password" element={page(<ForgotPassword />)} />
-        <Route path="/reset-password" element={page(<ResetPassword />)} />
-        <Route path="/accept-invite" element={page(<AcceptInvite />)} />
-        <Route path="/register" element={page(<Register />)} />
-        <Route path="/verify-email" element={page(<VerifyEmail />)} />
-        <Route path="/request-access" element={page(<RequestAccess />)} />
-        <Route path="/request-access/:token" element={page(<Register />)} />
+        {/* sign-in & account pages belong to the unified onboarding site */}
+        <Route path="/login" element={<StartLogin />} />
+        <Route path="/auth/start" element={<StartLogin />} />
+        <Route path="/auth/callback" element={<AuthCallback />} />
+        {['/forgot-password', '/reset-password', '/accept-invite', '/register', '/verify-email', '/request-access',
+          '/request-access/:token'].map((p) => <Route key={p} path={p} element={<ToOnboard />} />)}
         <Route element={<RequireAuth><MemberOnly><AppShell /></MemberOnly></RequireAuth>}>
           <Route index element={page(<CommandCenter />)} />
           <Route path="infrastructure" element={page(<Infrastructure />)} />
@@ -96,7 +81,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
           <Route path="notifications/deliveries" element={page(<NotificationDeliveries />)} />
           <Route path="admin/organizations" element={page(<Organizations />)} />
           <Route path="admin/users" element={page(<UsersAccess />)} />
-          <Route path="admin/devices" element={page(<Devices />)} />
+          <Route path="admin/devices" element={<ToCollectorApp />} />
           <Route path="account" element={page(<Account />)} />
           <Route path="admin/access-requests" element={page(<AccessRequests />)} />
         </Route>

@@ -7,6 +7,7 @@ import {
   Mail, History, Building, UserCog, KeyRound, UserPlus,
 } from 'lucide-react'
 import { api, LOCAL_COLLECTORS, LOCAL_CONSOLE_URL, logout, session } from '../services/api'
+import { APP_URLS, ONBOARD_URL } from '../services/appContext'
 import { usePoll } from '../hooks/usePoll'
 import { HealthBadge, ThemeToggle, SeverityBadge, fmtTime } from '../components/ui'
 import { Modal, StatusIndicator, TimeRangeContext } from '../components/ds'
@@ -38,7 +39,6 @@ export const NAV = [
     { to: '/admin/organizations', label: 'Organizations', Icon: Building, operatorOnly: true },
     { to: '/admin/users', label: 'Users & Access', Icon: UserCog, perm: 'users:manage' },
     { to: '/admin/access-requests', label: 'Access Requests', Icon: UserPlus, perm: 'access_requests:review' },
-    { to: '/admin/devices', label: 'Devices & Enrollment', Icon: KeyRound, perm: 'collectors:manage' },
   ] },
   { group: 'Platform', items: [
     { to: '/fleet-analytics', label: 'Fleet Analytics', Icon: Globe2, operatorOnly: true },
@@ -236,8 +236,10 @@ function TopNavigation({ ov, tenant, setTenant, tenants, onMenu, onSearch }) {
         <div className="my-1 border-t border-line" />
         <div className="flex items-center justify-between px-2 py-1 text-sm" onClick={(e) => e.stopPropagation()}>Theme <ThemeToggle /></div>
         <button role="menuitem" className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-panel-2" onClick={() => nav('/account')}><UserCog size={14} />Account & security</button>
+        {(user?.permissions || []).includes('collectors:manage') && (
+          <a role="menuitem" className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-panel-2" href={`${APP_URLS.collector}/auth/start`}><KeyRound size={14} />Open NEXORA Collector</a>)}
         <button role="menuitem" className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-panel-2" onClick={() => nav('/settings')}><Settings size={14} />Settings</button>
-        <button role="menuitem" className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm text-crit hover:bg-panel-2" onClick={async () => { await logout(); nav('/login') }}><LogOut size={14} />Sign out</button>
+        <button role="menuitem" className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm text-crit hover:bg-panel-2" onClick={async () => { await logout(); window.location.assign(`${ONBOARD_URL}/logout`) }}><LogOut size={14} />Sign out</button>
       </Menu_>
     </header>
   )

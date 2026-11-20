@@ -44,6 +44,21 @@ export function OneTimeNotice({ children }) {
   )
 }
 
+/** Configuration for the customer-environment collector agent (collector/): what the installer puts in its .env */
+export function agentEnv(tenantId, token, environment) {
+  const slug = (tenantId || '').replace(/^tenant-/, '').slice(0, 24)
+  return [
+    `TENANT_ID=${tenantId}`,
+    `COLLECTOR_ID=col-${slug}-01`,
+    `SAAS_URL=${COLLECTOR_SAAS_URL.replace('localhost', '127.0.0.1')}`,
+    'CA_CERT=certificates/ca.pem              # CA that signed the NEXORA SaaS certificate',
+    `ENROLLMENT_TOKEN=${token}`,
+    ...(environment ? [`COLLECTOR_ENVIRONMENT=${environment}`] : []),
+    'SOURCE_SALT=<generate a long random value; it never leaves your environment>',
+    'PROBE_MODE=real                          # mock = simulated environment',
+  ].join(String.fromCharCode(10))
+}
+
 export function collectorEnv(tenantId, token, environment) {
   return [
     `COLLECTOR_TENANT_ID=${tenantId}`,
@@ -58,7 +73,7 @@ export function collectorEnv(tenantId, token, environment) {
 const ENVS = [['production', 'Production'], ['staging', 'Staging'], ['dev', 'Development'], ['', 'Unlabelled']]
 const TTLS = [[1, '1 hour'], [24, '24 hours'], [72, '3 days'], [168, '7 days']]
 
-export function EnrollmentTokenForm({ tenantId, onCreated, compact }) {
+export function EnrollmentTokenForm({ tenantId, onCreated, compact, flavor = 'simulator' }) {
   const [form, setForm] = useState({ description: '', environment: 'production', ttl_hours: 24, max_uses: 1 })
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(null)
@@ -81,7 +96,9 @@ export function EnrollmentTokenForm({ tenantId, onCreated, compact }) {
       <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="space-y-3">
         <OneTimeNotice>This token is shown <b>once</b> and only its hash is stored. It expires {fmtDateTime(result.expires_at)} and can enroll {result.max_uses} collector{result.max_uses > 1 ? 's' : ''}.</OneTimeNotice>
         <CopyField label="Enrollment token" value={result.token} />
-        <CopyField label="Collector configuration (config/<collector>.env)" value={collectorEnv(result.tenant_id, result.token, result.environment)} multiline />
+        {flavor === 'agent'
+          ? <CopyField label="Collector agent configuration (collector/.env)" value={agentEnv(result.tenant_id, result.token, result.environment)} multiline />
+          : <CopyField label="Collector configuration (config/<collector>.env)" value={collectorEnv(result.tenant_id, result.token, result.environment)} multiline />}
         <p className="text-xs text-muted">The collector exchanges this token over HTTPS for its own device credential. It never becomes a user account.</p>
       </motion.div>
     )

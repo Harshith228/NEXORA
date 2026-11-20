@@ -6,10 +6,14 @@
   "scripts": {
     "dev": "vite",
     "dev:local": "vite --config vite.local.config.js",
-    "build": "vite build && vite build --config vite.local.config.js",
+    "build": "vite build && vite build --config vite.local.config.js && vite build --config vite.onboard.config.js",
     "preview": "vite preview",
     "test": "vitest run",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "dev:onboard": "vite --config vite.onboard.config.js",
+    "build:app": "vite build",
+    "build:collector": "vite build --config vite.local.config.js",
+    "build:onboard": "vite build --config vite.onboard.config.js"
   },
   "dependencies": {
     "framer-motion": "^11.18.2",

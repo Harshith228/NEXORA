@@ -52,12 +52,12 @@ export default function LocalConsoleApp() {
         <div className="flex flex-wrap items-center gap-3 px-4 py-3 sm:px-6">
           <Terminal className="text-local" size={20} aria-hidden />
           <div className="min-w-0">
-            <h1 className="text-sm font-semibold text-local sm:text-base">NEXORA Local Collector Console</h1>
+            <h1 className="text-sm font-semibold text-local sm:text-base"><a href="/" className="hover:underline">NEXORA Collector</a> · fleet simulator console</h1>
             <p className="flex items-center gap-1 text-[11px] text-muted"><Lock size={11} aria-hidden />Tier 1 · customer environment · bound to 127.0.0.1 · raw data never leaves this machine · secrets are SYNTHETIC</p>
           </div>
           <div className="ml-auto flex flex-wrap items-center gap-3">
             <StatusIndicator state={state.s} label={state.label} pulse={reachable && !s?.paused} />
-            <Select label="Collector" value={collectorId} onChange={(v) => { setTab('overview'); nav(`/${v}`) }}
+            <Select label="Collector" value={collectorId} onChange={(v) => { setTab('overview'); nav(`/local/${v}`) }}
               options={[...COLLECTORS.map((c) => ({ value: c.id, label: `${c.id} · ${c.label}` })), ...(known ? [] : [{ value: collectorId, label: collectorId }])]} />
             <ThemeToggle />
           </div>

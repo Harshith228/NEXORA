@@ -1,40 +1,46 @@
-import React from 'react'
+import React, { Suspense, lazy } from 'react'
 import ReactDOM from 'react-dom/client'
-import { BrowserRouter, Link, Route, Routes } from 'react-router-dom'
+import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { MotionConfig } from 'framer-motion'
-import { Terminal } from 'lucide-react'
 import '../styles/index.css'
 import { initTheme } from '../services/theme'
-import LocalConsoleApp from './LocalConsoleApp'
-import { COLLECTORS } from './api'
 import { ToastProvider } from '../components/Toast'
+import { LoadingSkeleton } from '../components/ds'
+import { AuthCallback, RequireSession, StartLogin, ToOnboard } from '../components/handoffRoutes'
+import CollectorShell from './CollectorShell'
+import { OnboardCollector, Overview } from './CloudPages'
+
+// NEXORA Collector (collector.nexora.com; dev port 5174) — customer-facing collector management.
+//  * cloud plane: onboarding, enrollment tokens, registered collectors (SaaS API, collector-scoped session)
+//  * local plane: the agent's own panels on the customer network (raw data never goes through the SaaS)
+// Sign-in happens on the unified onboarding site; this app only completes the one-time-code handoff.
+const Devices = lazy(() => import('../pages/Devices'))
+const AgentPage = lazy(() => import('./AgentPage'))
+const LocalConsoleApp = lazy(() => import('./LocalConsoleApp'))
 
 initTheme()
-
-function Picker() {
-  return (
-    <div className="flex min-h-full items-center justify-center bg-console p-4">
-      <div className="card w-full max-w-md p-6">
-        <div className="flex items-center gap-2 font-semibold text-local"><Terminal size={18} />NEXORA Local Collector Console (Tier 1)</div>
-        <p className="mt-1 text-xs text-muted">Separate Tier-1 application — runs inside the customer environment and talks only to collector processes on 127.0.0.1. Pick a collector:</p>
-        <div className="mt-4 grid gap-2">
-          {COLLECTORS.map((c) => <Link key={c.id} to={`/${c.id}`} className="card-hover rounded-lg border border-line p-3 text-sm"><span className="mono">{c.id}</span> <span className="text-muted">· {c.label}</span></Link>)}
-        </div>
-      </div>
-    </div>
-  )
-}
+const page = (el) => <Suspense fallback={<LoadingSkeleton rows={5} h={40} />}>{el}</Suspense>
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
     <MotionConfig reducedMotion="user">
       <ToastProvider>
-      <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<Picker />} />
-          <Route path="/:collectorId" element={<LocalConsoleApp />} />
-        </Routes>
-      </BrowserRouter>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/login" element={<StartLogin />} />
+            <Route path="/auth/start" element={<StartLogin />} />
+            <Route path="/auth/callback" element={<AuthCallback />} />
+            <Route path="/register" element={<ToOnboard />} />
+            <Route path="/local/:collectorId" element={<RequireSession>{page(<LocalConsoleApp />)}</RequireSession>} />
+            <Route element={<RequireSession><CollectorShell /></RequireSession>}>
+              <Route index element={<Overview />} />
+              <Route path="onboarding" element={<OnboardCollector />} />
+              <Route path="devices" element={page(<Devices />)} />
+              <Route path="agent" element={page(<AgentPage />)} />
+            </Route>
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </BrowserRouter>
       </ToastProvider>
     </MotionConfig>
   </React.StrictMode>,
