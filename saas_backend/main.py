@@ -120,6 +120,15 @@ def create_app(settings: Settings) -> FastAPI:
         try:
             response = await call_next(request)
             status = response.status_code
+            # security headers on every API response (the SPA is served by its own host; the API returns JSON only)
+            h = response.headers
+            h.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+            h.setdefault("X-Content-Type-Options", "nosniff")
+            h.setdefault("X-Frame-Options", "DENY")
+            h.setdefault("Referrer-Policy", "no-referrer")
+            h.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
+            if request.url.path.startswith("/api/"):
+                h.setdefault("Cache-Control", "no-store")
             return response
         finally:
             route = request.scope.get("route")

@@ -64,6 +64,14 @@ ENROLLMENT_TOKEN: str = os.getenv("ENROLLMENT_TOKEN", "")              # one-tim
 COLLECTOR_ENVIRONMENT: str = os.getenv("COLLECTOR_ENVIRONMENT", "").strip().lower()
 BATCH_SIZE: int = _int_env("BATCH_SIZE", 50)
 LOG_TAIL_PATHS: str = os.getenv("LOG_TAIL_PATHS", "")                 # opt-in: host=path;host=path (read-only)
+# --- telemetry source. real = this machine via psutil (host_probe.py); synthetic = mock records (dev/demo only).
+# Default follows the legacy PROBE_MODE (real -> real, otherwise synthetic). There is NO silent fallback between them.
+TELEMETRY_MODE: str = os.getenv("TELEMETRY_MODE", "real" if PROBE_MODE == "real" else "synthetic").strip().lower()
+HOST_LABEL: str = os.getenv("HOST_LABEL", "").strip()                   # local name; pseudonymised before egress
+NET_CHECK_TARGETS: str = os.getenv("NET_CHECK_TARGETS", "")             # host:port;host:port  (TCP connect checks)
+COLLECT_INTERVALS: dict = {g: _float_env(f"{g.upper()}_INTERVAL_S", d) for g, d in
+                           {"cpu": 10.0, "memory": 10.0, "disk": 30.0, "network": 10.0, "net_check": 15.0}.items()}
+HOST_STATUS_PATH: str = os.getenv("HOST_STATUS_PATH", "data/host_status.json")
 
 DEFAULT_SECRETS = {"SOURCE_SALT": "change-me", "API_KEY": "dev-key-change-me"}
 

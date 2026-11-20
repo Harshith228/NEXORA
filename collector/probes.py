@@ -187,12 +187,40 @@ def inject_scenario(scenario: str, stream_path: str | Path = config.STREAM_PATH)
     return records
 
 
+def make_host_sampler():
+    """The REAL host sampler for TELEMETRY_MODE=real (raises RealTelemetryUnavailable - never falls back)."""
+    import socket
+    from host_probe import HostSampler, parse_targets
+    targets = parse_targets(config.NET_CHECK_TARGETS)
+    if not targets:                                    # default: the SaaS endpoint this collector already talks to
+        from urllib.parse import urlsplit
+        u = urlsplit(config.SAAS_URL)
+        if u.hostname:
+            targets = [(u.hostname, u.port or (443 if u.scheme == "https" else 80))]
+    return HostSampler(host_label=config.HOST_LABEL or socket.gethostname(), net_targets=targets,
+                       intervals=dict(config.COLLECT_INTERVALS), status_path=Path(config.HOST_STATUS_PATH))
+
+
 def run_forever(stream_path: str | Path = config.STREAM_PATH) -> None:
-    """Append one set of service probes every configured interval."""
+    """real: sample this machine (plus customer endpoints when PROBE_MODE=real). synthetic: mock records only."""
+    if config.TELEMETRY_MODE not in ("real", "synthetic"):
+        raise SystemExit(f"TELEMETRY_MODE must be 'real' or 'synthetic' (got {config.TELEMETRY_MODE!r})")
+    sampler = make_host_sampler() if config.TELEMETRY_MODE == "real" else None
+    print(f"[probes] TELEMETRY_MODE={config.TELEMETRY_MODE}" + (f" intervals={sampler.intervals}" if sampler else
+                                                                 " (synthetic dev/demo data)"), flush=True)
+    last_customer = 0.0
     while True:
-        records = probe_real_records() if config.PROBE_MODE == "real" else make_mock_records()
-        append_records(records, stream_path)
-        time.sleep(config.PROBE_INTERVAL_S)
+        if sampler is not None:
+            record = sampler.sample()
+            if record:
+                append_records([record], stream_path)
+            if config.PROBE_MODE == "real" and time.monotonic() - last_customer >= config.PROBE_INTERVAL_S:
+                last_customer = time.monotonic()
+                append_records(probe_real_records(), stream_path)
+            time.sleep(1.0)
+        else:
+            append_records(make_mock_records(), stream_path)
+            time.sleep(config.PROBE_INTERVAL_S)
 
 
 def main() -> None:

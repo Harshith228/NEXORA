@@ -187,3 +187,12 @@ def test_correlation_groups_related_signals_into_one_incident(client):
     hb = login(client, "beta.admin")
     assert client.get(f"/api/v1/aiops/incidents/{incs[0]['id']}", headers=hb).status_code == 404
     assert client.post(f"/api/v1/aiops/recommendations/{rem['id']}/execute", headers=hb).status_code == 404
+
+
+def test_security_headers_on_api_responses(client):
+    r = client.get("/api/v1/auth/me")
+    for k, v in {"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
+                 "Cache-Control": "no-store"}.items():
+        assert r.headers.get(k) == v, k
+    assert "max-age=" in r.headers["Strict-Transport-Security"]
+    assert "frame-ancestors 'none'" in r.headers["Content-Security-Policy"]

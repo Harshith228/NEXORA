@@ -1,0 +1,190 @@
+"""REAL host telemetry from the operating system (psutil). No random values anywhere in this module.
+
+What leaves the machine (after the normal allow-list -> contract -> secret-scan -> egress-audit pipeline):
+  cpu_pct, mem_pct, disk_pct, bandwidth_mbps (-> net_mbps), latency_ms, packet_loss_pct
+What stays LOCAL only (written to data/host_status.json for the local panel; the contract has no fields for it):
+  RAM/disk totals, disk I/O and network counters, packets, errors, drops, uptime, OS, collector self-overhead.
+
+Rules:
+  * CPU is interval-based: psutil.cpu_percent(None) measures since the previous call (primed at start).
+  * Bandwidth is the difference of cumulative byte counters divided by elapsed time. A counter that went
+    backwards (reboot / NIC reset / wrap) or an elapsed time <= 0 yields NO value for that window, never a guess.
+  * A metric that cannot be read is OMITTED - never reported as a measured zero.
+  * Network checks are TCP connects to explicitly configured targets (no raw ICMP: needs admin rights on Windows).
+"""
+from __future__ import annotations
+
+import json
+import os
+import platform
+import socket
+import time
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+try:
+    import psutil
+except ImportError:  # pragma: no cover - real mode refuses to start without it
+    psutil = None  # type: ignore[assignment]
+
+MIN_INTERVAL_S, MAX_INTERVAL_S = 5.0, 300.0
+DEFAULT_INTERVALS = {"cpu": 10.0, "memory": 10.0, "disk": 30.0, "network": 10.0, "net_check": 15.0}
+
+
+class RealTelemetryUnavailable(RuntimeError):
+    """Real collection cannot run. The collector stops; it never falls back to synthetic data."""
+
+
+def clamp_interval(value: float) -> float:
+    return min(MAX_INTERVAL_S, max(MIN_INTERVAL_S, float(value)))
+
+
+def parse_targets(spec: str) -> list[tuple[str, int]]:
+    """'host:port;host:port' -> [(host, port)]. Invalid entries are ignored."""
+    out = []
+    for part in (spec or "").replace(",", ";").split(";"):
+        host, _, port = part.strip().rpartition(":")
+        if host and port.isdigit() and 0 < int(port) < 65536:
+            out.append((host.strip("[]"), int(port)))
+    return out
+
+
+def system_disk_root() -> str:
+    if os.name == "nt":
+        return os.environ.get("SystemDrive", "C:") + "\\"
+    return "/"
+
+
+def tcp_check(targets: list[tuple[str, int]], attempts: int = 3, timeout: float = 2.0) -> dict[str, float]:
+    """Median TCP connect time (latency_ms) and failed-connect ratio (packet_loss_pct) over all attempts."""
+    if not targets:
+        return {}
+    times, failures, total = [], 0, 0
+    for host, port in targets:
+        for _ in range(attempts):
+            total += 1
+            start = time.perf_counter()
+            try:
+                with socket.create_connection((host, port), timeout=timeout):
+                    times.append((time.perf_counter() - start) * 1000)
+            except OSError:
+                failures += 1
+    out = {"packet_loss_pct": round(100.0 * failures / total, 2)}
+    if times:
+        times.sort()
+        out["latency_ms"] = round(times[len(times) // 2], 2)
+    return out
+
+
+@dataclass
+class HostSampler:
+    host_label: str
+    net_targets: list[tuple[str, int]] = field(default_factory=list)
+    intervals: dict[str, float] = field(default_factory=lambda: dict(DEFAULT_INTERVALS))
+    status_path: Path | None = None
+    _last: dict[str, float] = field(default_factory=dict)
+    _cache: dict[str, float] = field(default_factory=dict)
+    _net_prev: tuple[float, int, int] | None = None
+    _local: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if psutil is None:
+            raise RealTelemetryUnavailable("TELEMETRY_MODE=real needs psutil (pip install psutil)")
+        self.intervals = {k: clamp_interval(v) for k, v in {**DEFAULT_INTERVALS, **self.intervals}.items()}
+        psutil.cpu_percent(interval=None)                       # prime: the first real reading measures from here
+        self._proc = psutil.Process(os.getpid())
+        self._proc.cpu_percent(interval=None)
+        time.sleep(0.5)       # an immediate first read would cover ~0 s and report a meaningless 0.0 % CPU
+
+    def _due(self, group: str, now: float) -> bool:
+        if now - self._last.get(group, -1e18) >= self.intervals[group]:
+            self._last[group] = now
+            return True
+        return False
+
+    def _network(self, now: float) -> None:
+        try:
+            c = psutil.net_io_counters()
+        except Exception:
+            self._cache.pop("bandwidth_mbps", None)
+            return
+        cur = (now, int(c.bytes_sent), int(c.bytes_recv))
+        self._local["network"] = {"bytes_sent": c.bytes_sent, "bytes_recv": c.bytes_recv,
+                                  "packets_sent": c.packets_sent, "packets_recv": c.packets_recv,
+                                  "errin": c.errin, "errout": c.errout, "dropin": c.dropin, "dropout": c.dropout}
+        prev, self._net_prev = self._net_prev, cur
+        if prev is None:
+            return                                              # first reading: no rate yet
+        dt = cur[0] - prev[0]
+        d_bytes = (cur[1] - prev[1]) + (cur[2] - prev[2])
+        if dt <= 0 or cur[1] < prev[1] or cur[2] < prev[2]:     # counter reset / reboot: skip this window
+            self._cache.pop("bandwidth_mbps", None)
+            self._local["network"]["counter_reset"] = True
+            return
+        self._cache["bandwidth_mbps"] = round(d_bytes * 8 / dt / 1_000_000, 3)
+
+    def sample(self, now: float | None = None) -> dict[str, Any] | None:
+        """One local stream record with whatever groups are due, or None when nothing is due."""
+        now = time.monotonic() if now is None else now
+        due = [g for g in ("cpu", "memory", "disk", "network", "net_check") if self._due(g, now)]
+        if not due:
+            return None
+        if "cpu" in due:
+            try:
+                self._cache["cpu_pct"] = round(float(psutil.cpu_percent(interval=None)), 2)
+            except Exception:
+                self._cache.pop("cpu_pct", None)
+        if "memory" in due:
+            try:
+                vm = psutil.virtual_memory()
+                self._cache["mem_pct"] = round(float(vm.percent), 2)
+                self._local["memory"] = {"total": vm.total, "available": vm.available, "used": vm.used}
+            except Exception:
+                self._cache.pop("mem_pct", None)
+        if "disk" in due:
+            try:
+                du = psutil.disk_usage(system_disk_root())
+                self._cache["disk_pct"] = round(float(du.percent), 2)
+                self._local["disk"] = {"total": du.total, "used": du.used, "free": du.free}
+                io = psutil.disk_io_counters()
+                if io is not None:
+                    self._local["disk_io"] = {"read_bytes": io.read_bytes, "write_bytes": io.write_bytes}
+            except Exception:
+                self._cache.pop("disk_pct", None)
+        if "network" in due:
+            self._network(now)
+        if "net_check" in due:
+            for k in ("latency_ms", "packet_loss_pct"):
+                self._cache.pop(k, None)
+            self._cache.update(tcp_check(self.net_targets))
+        self._write_status(due)
+        if not self._cache:
+            return None
+        return {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+                "host": self.host_label, "metrics": dict(self._cache)}
+
+    def _write_status(self, due: list[str]) -> None:
+        try:
+            load = list(os.getloadavg()) if hasattr(os, "getloadavg") else None
+        except OSError:
+            load = None
+        try:
+            mem = self._proc.memory_info().rss
+            self._local["collector_process"] = {"cpu_pct": self._proc.cpu_percent(interval=None), "rss_bytes": mem}
+        except Exception:
+            pass
+        self._local.update({"telemetry_mode": "real", "logical_cpus": psutil.cpu_count(logical=True), "load_avg": load,
+                            "os": platform.system(), "os_release": platform.release(),
+                            "uptime_s": int(time.time() - psutil.boot_time()),
+                            "intervals_s": self.intervals, "last_groups": due, "egress_metrics": dict(self._cache),
+                            "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+        if self.status_path is not None:
+            self.status_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.status_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._local, indent=2), encoding="utf-8")
+            os.replace(tmp, self.status_path)
+
+    def local_status(self) -> dict[str, Any]:
+        return dict(self._local)
