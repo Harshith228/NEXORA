@@ -8,7 +8,7 @@ import DataTable from '../components/DataTable'
 import {
   ErrorState, MetricCard, PageHeader, RefreshButton, Reveal, SearchInput, Segmented, Select, TimeRangeSelector,
 } from '../components/ds'
-import { HealthBadge, ago, fmtVal } from '../components/ui'
+import { HealthBadge, OriginBadge, ago, fmtVal } from '../components/ui'
 
 const METRICS = [
   { value: 'cpu_pct', label: 'CPU', unit: '%', Icon: Cpu },
@@ -86,6 +86,7 @@ export default function Infrastructure() {
           columns={[
             { key: 'source_id', header: 'Source', render: (s) => <span className="mono text-xs">{s.source_id}</span> },
             { key: 'role', header: 'Role' },
+            { key: 'origin', header: 'Origin', sortValue: (s) => s.data_origin || '', render: (s) => <OriginBadge origin={s.data_origin} /> },
             { key: 'collector_id', header: 'Collector', render: (s) => <span className="mono text-xs">{s.collector_id}</span> },
             { key: 'health', header: 'Health', sortValue: (s) => ['excellent', 'good', 'fair', 'poor'].indexOf(s.health_state),
               render: (s) => <HealthBadge state={s.health_state} stale={s.stale} /> },

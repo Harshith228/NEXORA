@@ -24,7 +24,10 @@ MAX_EVENT_BYTES = 8 * 1024
 NUMERIC_METRICS = ("cpu_pct", "mem_pct", "disk_pct", "net_mbps", "latency_ms", "packet_loss_pct",
                    "app_response_ms", "auth_failures",
                    # schema 1.1 (only present in payloads from the customer-environment collector)
-                   "err_count", "req_count", "db_conn_active", "db_conn_errors", "db_size_mb")
+                   "err_count", "req_count", "db_conn_active", "db_conn_errors", "db_size_mb",
+                   # schema 1.2 (real host I/O / network rates and per-window deltas)
+                   "disk_read_mb_s", "disk_write_mb_s", "disk_iops", "net_pkts_in_s", "net_pkts_out_s",
+                   "net_errors", "net_drops", "host_uptime_h")
 
 
 class BadRequest(Exception):
@@ -191,7 +194,7 @@ def _process(db: Session, p: EgressPayload, now: datetime, thresholds: dict) -> 
     if p.category != "metrics":
         # schema 1.1: locally detected service/database/auth events become correlated evidence (counts only).
         # schema 1.0 summaries/alerts are stored as received events exactly as before.
-        if p.schema_version == "1.1" and p.context_code in EVENT_SIGNALS:
+        if p.schema_version in ("1.1", "1.2") and p.context_code in EVENT_SIGNALS:
             count = p.context_params.get("count", 1)
             record_event_signal(db, p.tenant_id, p.source_id, p.collector_id, p.context_code,
                                 int(count) if isinstance(count, (int, float)) else 1, p.severity,
@@ -204,6 +207,11 @@ def _process(db: Session, p: EgressPayload, now: datetime, thresholds: dict) -> 
         src = Source(tenant_id=p.tenant_id, source_id=p.source_id, collector_id=p.collector_id, role=p.source_role,
                      first_seen=now, health_state="excellent", latest_metrics_json="{}")
         db.add(src)
+    if p.data_origin is not None:           # REAL / SYNTHETIC label; a source that reported both is HYBRID
+        if src.data_origin is None:
+            src.data_origin = p.data_origin
+        elif src.data_origin != p.data_origin:
+            src.data_origin = "hybrid"
     m = p.metrics.model_dump(exclude_none=True)
     # Out-of-order handling: an older event never overwrites the latest known state.
     if src.last_event_time is None or et >= src.last_event_time:

@@ -268,6 +268,7 @@ def _collector_json(c: Collector, db: Session | None = None) -> dict:
             "environment": c.environment, "sources": sources, "kind": "device",
             "version": c.version, "registered_at": to_iso(c.registered_at),
             "last_heartbeat_at": to_iso(c.last_heartbeat_at), "credential_version": c.credential_version,
+            "telemetry_mode": c.telemetry_mode, "last_collection_at": to_iso(c.last_collection_at),
             "credential_issued_at": to_iso(c.credential_issued_at), "enrollment_token_id": c.enrollment_token_id,
             "revoked_at": to_iso(c.revoked_at), "revoked_by": c.revoked_by, "revocation_reason": c.revocation_reason}
 

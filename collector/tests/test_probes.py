@@ -35,7 +35,8 @@ def test_mock_probe_records_match_generator_stream_shape() -> None:
     assert [record["host"] for record in records] == ["banking-app", "payment-service", "postgres"]
     for record in records:
         assert record["ts"].endswith("Z")
-        assert set(record).issubset({"ts", "host", "metrics", "log_line"})
+        assert set(record).issubset({"ts", "host", "metrics", "log_line", "origin"})
+        assert record["origin"] == "synthetic"                 # mock data is always labelled, never passed off as real
         assert all(isinstance(value, (int, float)) and not isinstance(value, bool) for value in record["metrics"].values())
 
 

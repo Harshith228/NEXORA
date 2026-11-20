@@ -131,6 +131,7 @@ class TelemetryCollector:
 
         metrics = record.get("metrics")
         metrics = metrics if isinstance(metrics, dict) else None
+        origin = record.get("origin") if record.get("origin") in ("real", "synthetic") else None
         detector_events = self.detector.process(host, metrics, raw_line, event_time)
         descriptors: list[dict[str, Any]] = []
         if metrics is not None:
@@ -176,6 +177,7 @@ class TelemetryCollector:
                 health_state=descriptor.get("health_state"),
                 alert_context=descriptor.get("alert_context"),
                 affected_services=descriptor.get("affected_services"),
+                data_origin=origin,
             )
             # deterministic UUIDv4-shaped id: same logical event -> same id (retries, restarts, replays)
             payload_id = stable_event_id(str(candidate.get("collector_id", "")), candidate)

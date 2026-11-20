@@ -42,7 +42,7 @@ def _clean(event_type: str | None = None, **over) -> dict:
 def test_every_event_type_round_trips_through_the_contract(event_type: str) -> None:
     contract, dropped = to_contract(_clean(event_type), "postgres")
     EgressPayload.model_validate(contract)                                  # strict, extra=forbid
-    assert contract["schema_version"] == "1.1" and contract["context_code"]
+    assert contract["schema_version"] == "1.2" and contract["context_code"]
     assert contract["context_params"] == {"count": 7} and contract["severity"] == "critical"
     assert contract["event_time"] == contract["window_start"] == "2026-11-20T21:03:45.000Z"
     assert {d["field"] for d in dropped} >= {"alert_context", "affected_services", "source_tz", "collector_version"}
@@ -133,4 +133,4 @@ def test_mock_probe_records_all_map() -> None:
         clean, _ = apply_allowlist(candidate)
         contract, _ = to_contract(clean, record["host"])
         EgressPayload.model_validate(contract)
-    assert contract_adapter.SCHEMA_VERSION == "1.1"
+    assert contract_adapter.SCHEMA_VERSION == "1.2"

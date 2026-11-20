@@ -75,7 +75,7 @@ class LogTailer:
             for raw in complete.split(b"\n"):
                 line = raw.decode("utf-8", errors="replace").strip()[:MAX_LINE]
                 if line:
-                    records.append({"ts": now, "host": host, "log_line": line})
+                    records.append({"ts": now, "host": host, "origin": "real", "log_line": line})
         if records:
             self.stream_path.parent.mkdir(parents=True, exist_ok=True)
             with self.stream_path.open("a", encoding="utf-8") as stream:

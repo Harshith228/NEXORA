@@ -56,17 +56,17 @@ def make_mock_records(moment: datetime | None = None) -> list[dict[str, Any]]:
     return [
         {
             "ts": ts,
-            "host": "banking-app",
+            "host": "banking-app", "origin": "synthetic",
             "metrics": {**host, "up": 1, "req_count": 20, "err_count": 0, "resp_ms": 42.0},
         },
         {
             "ts": ts,
-            "host": "payment-service",
+            "host": "payment-service", "origin": "synthetic",
             "metrics": {**host, "up": 1, "req_count": 18, "err_count": 0, "resp_ms": 37.0},
         },
         {
             "ts": ts,
-            "host": "postgres",
+            "host": "postgres", "origin": "synthetic",
             "metrics": {**host, "db_up": 1, "db_conn_active": 12, "db_conn_max": 100, "db_size_mb": 256.0, "db_conn_errors": 0},
         },
     ]
@@ -147,11 +147,12 @@ def _postgres_probe() -> dict[str, Any]:
 
 def probe_real_records() -> list[dict[str, Any]]:
     """Probe application HTTP health endpoints and PostgreSQL read-only stats."""
-    return [
+    records = [
         _service_probe(config.BANKING_HEALTH_URL, "banking-app"),
         _service_probe(config.PAYMENT_HEALTH_URL, "payment-service"),
         _postgres_probe(),
     ]
+    return [{**r, "origin": "real"} for r in records]
 
 
 def append_records(records: list[dict[str, Any]], stream_path: str | Path = config.STREAM_PATH) -> None:
@@ -182,6 +183,7 @@ def inject_scenario(scenario: str, stream_path: str | Path = config.STREAM_PATH)
         records = [{"ts": _timestamp(now), "host": "banking-app", "metrics": {**host, "up": 1, "req_count": 100, "err_count": 30, "resp_ms": 110.0}}]
     else:
         raise ValueError(f"unknown probe scenario: {scenario}")
+    records = [{**r, "origin": "synthetic"} for r in records]       # injected scenarios are generated data
     append_records(records, stream_path)
     print(f"Appended {len(records)} {scenario} probe record(s)")
     return records
@@ -203,9 +205,11 @@ def make_host_sampler():
 
 def run_forever(stream_path: str | Path = config.STREAM_PATH) -> None:
     """real: sample this machine (plus customer endpoints when PROBE_MODE=real). synthetic: mock records only."""
-    if config.TELEMETRY_MODE not in ("real", "synthetic"):
-        raise SystemExit(f"TELEMETRY_MODE must be 'real' or 'synthetic' (got {config.TELEMETRY_MODE!r})")
-    sampler = make_host_sampler() if config.TELEMETRY_MODE == "real" else None
+    if config.TELEMETRY_MODE not in ("real", "synthetic", "hybrid"):
+        raise SystemExit(f"TELEMETRY_MODE must be real, synthetic or hybrid (got {config.TELEMETRY_MODE!r})")
+    # hybrid = this machine (origin=real) PLUS mock services (origin=synthetic); only when explicitly configured
+    sampler = make_host_sampler() if config.TELEMETRY_MODE in ("real", "hybrid") else None
+    last_mock = 0.0
     print(f"[probes] TELEMETRY_MODE={config.TELEMETRY_MODE}" + (f" intervals={sampler.intervals}" if sampler else
                                                                  " (synthetic dev/demo data)"), flush=True)
     last_customer = 0.0
@@ -217,6 +221,9 @@ def run_forever(stream_path: str | Path = config.STREAM_PATH) -> None:
             if config.PROBE_MODE == "real" and time.monotonic() - last_customer >= config.PROBE_INTERVAL_S:
                 last_customer = time.monotonic()
                 append_records(probe_real_records(), stream_path)
+            if config.TELEMETRY_MODE == "hybrid" and time.monotonic() - last_mock >= config.PROBE_INTERVAL_S:
+                last_mock = time.monotonic()
+                append_records(make_mock_records(), stream_path)          # labelled origin=synthetic
             time.sleep(1.0)
         else:
             append_records(make_mock_records(), stream_path)

@@ -18,7 +18,7 @@ from _shared import UUID4_RE, canonical_json, sha256_hex, stable_event_id
 
 from shared.contract import EgressPayload  # noqa: E402  (path made importable by _shared)
 
-SCHEMA_VERSION = "1.1"
+SCHEMA_VERSION = "1.2"
 
 # host name (as written by probes / generator / log tailer) -> contract source_role
 _ROLE_BY_HOST = {"banking-app": "app", "payment-service": "api", "postgres": "db"}
@@ -33,6 +33,11 @@ _METRIC_MAP: dict[str, tuple[str, type]] = {
     "req_count": ("req_count", int), "err_count": ("err_count", int), "db_up": ("db_up", bool),
     "db_conn_active": ("db_conn_active", int), "db_conn_max": ("db_conn_max", int),
     "db_size_mb": ("db_size_mb", float), "db_conn_errors": ("db_conn_errors", int),
+    # schema 1.2 (real host)
+    "disk_read_mb_s": ("disk_read_mb_s", float), "disk_write_mb_s": ("disk_write_mb_s", float),
+    "disk_iops": ("disk_iops", float), "net_pkts_in_s": ("net_pkts_in_s", float),
+    "net_pkts_out_s": ("net_pkts_out_s", float), "net_errors": ("net_errors", int), "net_drops": ("net_drops", int),
+    "host_uptime_h": ("host_uptime_h", float),
 }
 
 # collector event type -> contract context_code
@@ -149,6 +154,8 @@ def to_contract(clean: dict[str, Any], host: str) -> tuple[dict[str, Any], list[
     }
     if code is not None:
         contract["context_code"] = code
+    if clean.get("data_origin") in ("real", "synthetic"):
+        contract["data_origin"] = clean["data_origin"]          # REAL / SYNTHETIC label (absent = unlabelled)
     try:
         validated = EgressPayload.model_validate(contract)
     except Exception as exc:  # pydantic ValidationError -> local block with a reason (no values echoed)

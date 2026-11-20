@@ -46,6 +46,7 @@ def collector(c: Collector, now) -> dict:
             "config_status": ("unknown" if not c.config_hash else
                               "in_sync" if c.config_hash == c.expected_config_hash else "drift"),
             "queue_reported_at": to_iso(c.last_heartbeat_at),
+            "telemetry_mode": c.telemetry_mode, "last_collection_at": to_iso(c.last_collection_at),
             "queue_note": "as of last heartbeat" if c.status == "online" else "STALE — as of last heartbeat"}
 
 
@@ -56,4 +57,5 @@ def source(s: Source, now) -> dict:
             "health_trigger": s.health_trigger, "health_reason": s.health_reason,
             "health_changed_at": to_iso(s.health_changed_at), "reported_health": s.reported_health,
             "stale": s.stale, "last_event_time": to_iso(s.last_event_time),
-            "data_age_s": round(age, 1) if age is not None else None, "first_seen": to_iso(s.first_seen)}
+            "data_age_s": round(age, 1) if age is not None else None, "first_seen": to_iso(s.first_seen),
+            "data_origin": s.data_origin, "last_received_at": to_iso(s.last_received_at)}

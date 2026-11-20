@@ -97,7 +97,70 @@ def test_real_record_passes_privacy_pipeline_without_host_name():
         wires = [r["wire"] for r in store.next_batch(10)]
         assert wires, "real record was blocked"
         doc = json.loads(wires[0])
-        assert doc["schema_version"] == "1.1" and doc["source_id"].startswith("src-") and doc["source_role"] == "host"
+        assert doc["schema_version"] == "1.2" and doc["source_id"].startswith("src-") and doc["source_role"] == "host"
         assert {"cpu_pct", "mem_pct", "disk_pct", "net_mbps"} <= set(doc["metrics"])
         text = "".join(wires)
         assert "test-host-SYNTH" not in text and socket.gethostname() not in text
+
+
+def test_packet_error_drop_deltas_and_disk_io_rates(monkeypatch):
+    s = _fast()
+    nets = iter([SimpleNamespace(bytes_sent=0, bytes_recv=0, packets_sent=100, packets_recv=200, errin=1, errout=0,
+                                 dropin=5, dropout=0),
+                 SimpleNamespace(bytes_sent=0, bytes_recv=0, packets_sent=150, packets_recv=400, errin=3, errout=1,
+                                 dropin=5, dropout=2)])
+    monkeypatch.setattr(host_probe.psutil, "net_io_counters", lambda: next(nets))
+    s._network(0.0)
+    s._network(10.0)
+    assert s._cache["net_pkts_out_s"] == 5.0 and s._cache["net_pkts_in_s"] == 20.0
+    assert s._cache["net_errors"] == 3 and s._cache["net_drops"] == 2      # per-window deltas, not cumulative
+    ios = iter([SimpleNamespace(read_bytes=0, write_bytes=0, read_count=0, write_count=0),
+                SimpleNamespace(read_bytes=20_000_000, write_bytes=50_000_000, read_count=100, write_count=300)])
+    monkeypatch.setattr(host_probe.psutil, "disk_io_counters", lambda: next(ios))
+    s._disk_io(0.0)
+    s._disk_io(10.0)
+    assert s._cache["disk_read_mb_s"] == 2.0 and s._cache["disk_write_mb_s"] == 5.0 and s._cache["disk_iops"] == 40.0
+
+
+def test_disk_io_unavailable_is_omitted(monkeypatch):
+    s = _fast()
+    monkeypatch.setattr(host_probe.psutil, "disk_io_counters", lambda: None)
+    s._disk_io(0.0)
+    assert not {"disk_read_mb_s", "disk_write_mb_s", "disk_iops"} & set(s._cache)
+
+
+def test_real_record_is_labelled_and_carries_schema_12_fields():
+    s = _fast()
+    s.sample(now=5000.0)
+    rec = s.sample(now=5010.0)
+    assert rec["origin"] == "real"
+    with tempfile.TemporaryDirectory() as d:
+        root = Path(d)
+        append_records([rec], root / "stream.jsonl")
+        store = QueueStore(root / "q.db", collector_id="host12")
+        TelemetryCollector(root / "stream.jsonl", store, egress_path=root / "e.jsonl", audit_path=root / "a.jsonl").poll_once()
+        doc = json.loads(store.next_batch(10)[0]["wire"])
+        assert doc["data_origin"] == "real" and doc["schema_version"] == "1.2"
+        assert {"net_pkts_in_s", "net_errors", "net_drops", "disk_iops", "host_uptime_h"} <= set(doc["metrics"])
+
+
+def test_forged_origin_value_is_dropped_by_allowlist():
+    from allowlist import apply_allowlist, build_payload
+    clean, dropped = apply_allowlist(build_payload("h", "2026-11-20T10:00:00Z", {"cpu_pct": 1.0}, data_origin="production"))
+    assert "data_origin" not in clean and {"field": "data_origin", "reason": "invalid_value_or_wrong_type"} in dropped
+
+
+def test_heartbeat_reports_telemetry_mode_and_last_collection(tmp_path, monkeypatch):
+    import config
+    import saas_transport
+    from shared.contract import HeartbeatPayload
+    stream = tmp_path / "stream.jsonl"
+    stream.write_text("{}\n")
+    monkeypatch.setattr(config, "STREAM_PATH", str(stream))
+    monkeypatch.setattr(config, "TELEMETRY_MODE", "real")
+    sender = saas_transport.SaasSender.__new__(saas_transport.SaasSender)
+    sender.store = QueueStore(tmp_path / "q.db", collector_id="hb")
+    sender.last_success = None
+    hb = sender.heartbeat_payload()
+    HeartbeatPayload.model_validate(hb)                                     # strict contract
+    assert hb["telemetry_mode"] == "real" and hb["last_collection_at"].endswith("Z")

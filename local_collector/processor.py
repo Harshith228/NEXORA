@@ -79,7 +79,8 @@ class LocalAnalyzer:
 
 class Processor:
     def __init__(self, tenant_id: str, collector_id: str, salt: str, roles: dict[str, str],
-                 redactor: Redactor, window_s: float) -> None:
+                 redactor: Redactor, window_s: float, real_hosts: set[str] | None = None) -> None:
+        self.real_hosts = set(real_hosts or ())      # hosts measured on a real machine; every other host is simulated
         self.tenant_id = tenant_id
         self.collector_id = collector_id
         self.salt = salt
@@ -190,6 +191,7 @@ class Processor:
                 "event_time": iso(window_end),
                 "health_state": state,
                 "severity": severity_for(state),
+                "data_origin": "real" if host in self.real_hosts else "synthetic",
             }
             p = dict(base, event_id=str(uuid.uuid4()), category="metrics", metrics=metrics,
                      processing={"raw_records": w.raw_count, "fields_dropped": w.fields_dropped,

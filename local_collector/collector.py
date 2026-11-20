@@ -47,8 +47,9 @@ class Collector:
                                             include_local_host=cfg.include_local_host)
         roles = dict(cfg.hosts)
         self.redactor = Redactor(cfg.source_salt)
+        real_hosts = {self.generator.hostnames[-1]} if cfg.include_local_host else set()
         self.processor = Processor(cfg.tenant_id, cfg.collector_id, cfg.source_salt, roles, self.redactor,
-                                   cfg.window_s)
+                                   cfg.window_s, real_hosts=real_hosts)
         self.policy = PolicyEngine(cfg.tenant_id, cfg.collector_id)
         self.audit = EgressAudit(self.db, destination=f"{cfg.saas_url}/api/v1/ingest")
         self.queue = LocalQueue(self.db)

@@ -68,7 +68,8 @@ def test_e2e_secret_stays_local_and_egress_proof_matches(tls_saas, collector_fac
         assert set(json.loads(payload_json)) <= {"schema_version", "event_id", "tenant_id", "collector_id", "source_id",
                                                  "source_role", "category", "window_start", "event_time", "metrics",
                                                  "health_state", "severity", "context_code", "context_params",
-                                                 "processing"}
+                                                 "processing", "data_origin"}
+        assert json.loads(payload_json).get("data_origin") == "synthetic"   # simulator data is always labelled
     # privacy-safe processing evidence reached SaaS as counts + rule ids only
     procs = [json.loads(r[1]).get("processing") for r in rows]
     assert any(p and p["secrets_redacted"] > 0 and "R-PASSWORD" in p["rules_triggered"] for p in procs)

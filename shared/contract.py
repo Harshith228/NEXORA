@@ -20,7 +20,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 SCHEMA_VERSION = "1.0"
 # 1.1 = additive: database / service metrics and their context codes (Tier-1 collector on the customer environment).
 # Every 1.0 payload remains valid; the SaaS accepts both versions.
-SCHEMA_VERSIONS = ("1.0", "1.1")
+# 1.2 = additive: real-host I/O, packet, error/drop and uptime metrics, the record's data_origin label and two optional
+# heartbeat fields (telemetry_mode, last_collection_at). 1.0 / 1.1 payloads remain valid.
+SCHEMA_VERSIONS = ("1.0", "1.1", "1.2")
 
 # --- Allow-listed metric keys with physical bounds --------------------------------------
 METRIC_BOUNDS: dict[str, tuple[float, float]] = {
@@ -41,6 +43,15 @@ METRIC_BOUNDS: dict[str, tuple[float, float]] = {
     "db_size_mb": (0, 1_000_000_000_000),
     "req_count": (0, 1_000_000_000_000),
     "err_count": (0, 1_000_000_000_000),
+    # schema 1.2 (real host: rates/deltas computed locally from OS counters; never raw cumulative counters)
+    "disk_read_mb_s": (0, 100_000),
+    "disk_write_mb_s": (0, 100_000),
+    "disk_iops": (0, 10_000_000),
+    "net_pkts_in_s": (0, 100_000_000),
+    "net_pkts_out_s": (0, 100_000_000),
+    "net_errors": (0, 1_000_000_000),
+    "net_drops": (0, 1_000_000_000),
+    "host_uptime_h": (0, 1_000_000),
 }
 METRIC_UNITS = {
     "cpu_pct": "%", "mem_pct": "%", "disk_pct": "%", "net_mbps": "Mbps", "latency_ms": "ms",
@@ -48,6 +59,8 @@ METRIC_UNITS = {
     "auth_distinct_accounts": "count", "auth_distinct_sources": "count",
     "db_conn_active": "connections", "db_conn_max": "connections", "db_conn_errors": "count/window",
     "db_size_mb": "MB", "req_count": "requests/window", "err_count": "errors/window",
+    "disk_read_mb_s": "MB/s", "disk_write_mb_s": "MB/s", "disk_iops": "ops/s", "net_pkts_in_s": "packets/s",
+    "net_pkts_out_s": "packets/s", "net_errors": "count/window", "net_drops": "count/window", "host_uptime_h": "h",
 }
 METRIC_LABELS = {
     "cpu_pct": "CPU", "mem_pct": "Memory", "disk_pct": "Disk", "net_mbps": "Bandwidth",
@@ -56,6 +69,9 @@ METRIC_LABELS = {
     "auth_distinct_sources": "Distinct sources",
     "db_conn_active": "DB connections", "db_conn_max": "DB connection limit", "db_conn_errors": "DB connection errors",
     "db_size_mb": "DB size", "req_count": "Requests", "err_count": "Errors",
+    "disk_read_mb_s": "Disk read", "disk_write_mb_s": "Disk write", "disk_iops": "Disk IOPS",
+    "net_pkts_in_s": "Packets in", "net_pkts_out_s": "Packets out", "net_errors": "Network errors",
+    "net_drops": "Network drops", "host_uptime_h": "Host uptime",
 }
 
 CONTEXT_CODES = (
@@ -69,7 +85,9 @@ ContextCode = Literal[
     "SLOW_APP_RESPONSE", "APP_DOWN", "AUTH_FAILURE_BURST", "LOCAL_ANOMALY",
     "DB_UNAVAILABLE", "DB_RECOVERED", "SERVICE_DOWN", "DB_CONN_SATURATION", "ERROR_RATE_SPIKE", "SECRET_REDACTED",
 ]
-SchemaVersion = Literal["1.0", "1.1"]
+SchemaVersion = Literal["1.0", "1.1", "1.2"]
+DataOrigin = Literal["real", "synthetic"]                 # per record: measured on a real machine, or generated
+TelemetryMode = Literal["real", "synthetic", "hybrid"]    # per collector (hybrid = both, every record labelled)
 HealthState = Literal["excellent", "good", "fair", "poor"]
 Severity = Literal["info", "warning", "critical"]
 Category = Literal["metrics", "security_summary", "local_alert"]
@@ -116,6 +134,15 @@ class Metrics(BaseModel):
     db_size_mb: Optional[float] = Field(None, ge=0, le=1_000_000_000_000)
     req_count: Optional[int] = Field(None, ge=0, le=1_000_000_000_000)
     err_count: Optional[int] = Field(None, ge=0, le=1_000_000_000_000)
+    # schema 1.2 — real host I/O and network counters as rates / per-window deltas (all optional)
+    disk_read_mb_s: Optional[float] = Field(None, ge=0, le=100_000)
+    disk_write_mb_s: Optional[float] = Field(None, ge=0, le=100_000)
+    disk_iops: Optional[float] = Field(None, ge=0, le=10_000_000)
+    net_pkts_in_s: Optional[float] = Field(None, ge=0, le=100_000_000)
+    net_pkts_out_s: Optional[float] = Field(None, ge=0, le=100_000_000)
+    net_errors: Optional[int] = Field(None, ge=0, le=1_000_000_000)
+    net_drops: Optional[int] = Field(None, ge=0, le=1_000_000_000)
+    host_uptime_h: Optional[float] = Field(None, ge=0, le=1_000_000)
 
 
 RedactionRuleId = Literal["R-PKEY", "R-URLCRED", "R-BEARER", "R-JWT", "R-AWSKEY", "R-APIKEY", "R-PASSWORD",
@@ -155,6 +182,7 @@ class EgressPayload(BaseModel):
     context_code: Optional[ContextCode] = None
     context_params: dict[str, float | int] = Field(default_factory=dict, max_length=6)
     processing: Optional[Processing] = None   # optional (schema 1.0 payloads without it remain valid)
+    data_origin: Optional[DataOrigin] = None  # schema 1.2: REAL vs SYNTHETIC label (absent = unlabelled legacy)
 
     @field_validator("context_params")
     @classmethod
@@ -199,6 +227,9 @@ class HeartbeatPayload(BaseModel):
     identifiers_pseudonymised_total: int = Field(0, ge=0)
     payloads_approved_total: int = Field(0, ge=0)
     last_successful_send_at: Optional[str] = Field(None, pattern=_TS_RE)
+    # schema 1.2 (optional)
+    telemetry_mode: Optional[TelemetryMode] = None
+    last_collection_at: Optional[str] = Field(None, pattern=_TS_RE)
 
 
 ALLOWED_PAYLOAD_FIELDS = list(EgressPayload.model_fields.keys())

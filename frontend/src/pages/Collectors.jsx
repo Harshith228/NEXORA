@@ -65,6 +65,7 @@ export default function Collectors() {
                     { key: 'region', header: 'Region' },
                     { key: 'heartbeat_age_s', header: 'Last heartbeat', render: (r) => <span className={r.heartbeat_age_s > 15 ? 'text-warn' : ''}>{ago(r.heartbeat_age_s)}</span> },
                     { key: 'version', header: 'Version' },
+                    { key: 'telemetry_mode', header: 'Telemetry', render: (r) => (r.telemetry_mode ? <span className="text-xs font-semibold">{r.telemetry_mode.toUpperCase()}</span> : <span className="text-xs text-muted">not reported</span>) },
                     { key: 'ingest', header: 'Ingest', sortValue: (r) => r.ingestion?.events_per_min, render: (r) => `${r.ingestion?.events_per_min ?? '—'}/min · ${r.ingestion?.status}` },
                     { key: 'agent', header: 'Agent CPU / mem', sortValue: (r) => r.agent_cpu_pct, render: (r) => `${r.agent_cpu_pct?.toFixed(1) ?? '—'}% / ${r.agent_mem_mb?.toFixed(0) ?? '—'} MB` },
                     { key: 'retry', header: 'Buffer (pending/retrying)', sortValue: (r) => r.queue?.retrying, render: (r) => <span className={r.queue?.retrying ? 'text-warn' : ''}>{r.queue?.pending}/{r.queue?.retrying}</span> },

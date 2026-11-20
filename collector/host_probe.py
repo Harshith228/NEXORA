@@ -1,9 +1,11 @@
 """REAL host telemetry from the operating system (psutil). No random values anywhere in this module.
 
 What leaves the machine (after the normal allow-list -> contract -> secret-scan -> egress-audit pipeline):
-  cpu_pct, mem_pct, disk_pct, bandwidth_mbps (-> net_mbps), latency_ms, packet_loss_pct
-What stays LOCAL only (written to data/host_status.json for the local panel; the contract has no fields for it):
-  RAM/disk totals, disk I/O and network counters, packets, errors, drops, uptime, OS, collector self-overhead.
+  cpu_pct, mem_pct, disk_pct, bandwidth_mbps (-> net_mbps), latency_ms, packet_loss_pct, and (schema 1.2)
+  disk_read_mb_s, disk_write_mb_s, disk_iops, net_pkts_in_s, net_pkts_out_s, net_errors, net_drops (per-window
+  deltas), host_uptime_h. Every record carries origin="real".
+What stays LOCAL only (data/host_status.json): raw cumulative counters, RAM/disk byte totals, OS name/release,
+  load average, collector self-overhead (the collector's own health goes to the SaaS in the heartbeat).
 
 Rules:
   * CPU is interval-based: psutil.cpu_percent(None) measures since the previous call (primed at start).
@@ -30,7 +32,7 @@ except ImportError:  # pragma: no cover - real mode refuses to start without it
     psutil = None  # type: ignore[assignment]
 
 MIN_INTERVAL_S, MAX_INTERVAL_S = 5.0, 300.0
-DEFAULT_INTERVALS = {"cpu": 10.0, "memory": 10.0, "disk": 30.0, "network": 10.0, "net_check": 15.0}
+DEFAULT_INTERVALS = {"cpu": 10.0, "memory": 10.0, "disk": 30.0, "disk_io": 10.0, "network": 10.0, "net_check": 15.0}
 
 
 class RealTelemetryUnavailable(RuntimeError):
@@ -86,7 +88,9 @@ class HostSampler:
     status_path: Path | None = None
     _last: dict[str, float] = field(default_factory=dict)
     _cache: dict[str, float] = field(default_factory=dict)
-    _net_prev: tuple[float, int, int] | None = None
+    _net_prev: tuple | None = None
+    _io_prev: tuple | None = None
+    last_collection_at: str | None = None
     _local: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -110,25 +114,58 @@ class HostSampler:
         except Exception:
             self._cache.pop("bandwidth_mbps", None)
             return
-        cur = (now, int(c.bytes_sent), int(c.bytes_recv))
+        cur = (now, int(c.bytes_sent), int(c.bytes_recv), int(c.packets_sent), int(c.packets_recv),
+               int(c.errin) + int(c.errout), int(c.dropin) + int(c.dropout))
         self._local["network"] = {"bytes_sent": c.bytes_sent, "bytes_recv": c.bytes_recv,
                                   "packets_sent": c.packets_sent, "packets_recv": c.packets_recv,
                                   "errin": c.errin, "errout": c.errout, "dropin": c.dropin, "dropout": c.dropout}
         prev, self._net_prev = self._net_prev, cur
+        keys = ("bandwidth_mbps", "net_pkts_out_s", "net_pkts_in_s", "net_errors", "net_drops")
         if prev is None:
             return                                              # first reading: no rate yet
         dt = cur[0] - prev[0]
-        d_bytes = (cur[1] - prev[1]) + (cur[2] - prev[2])
-        if dt <= 0 or cur[1] < prev[1] or cur[2] < prev[2]:     # counter reset / reboot: skip this window
-            self._cache.pop("bandwidth_mbps", None)
+        if dt <= 0 or any(c < p for c, p in zip(cur[1:], prev[1:])):   # counter reset / reboot: skip this window
+            for k in keys:
+                self._cache.pop(k, None)
             self._local["network"]["counter_reset"] = True
             return
-        self._cache["bandwidth_mbps"] = round(d_bytes * 8 / dt / 1_000_000, 3)
+        d = [c - p for c, p in zip(cur[1:], prev[1:])]
+        self._cache["bandwidth_mbps"] = round((d[0] + d[1]) * 8 / dt / 1_000_000, 3)
+        self._cache["net_pkts_out_s"] = round(d[2] / dt, 2)
+        self._cache["net_pkts_in_s"] = round(d[3] / dt, 2)
+        self._cache["net_errors"] = d[4]                        # errors in this window (delta, not cumulative)
+        self._cache["net_drops"] = d[5]
+
+    def _disk_io(self, now: float) -> None:
+        keys = ("disk_read_mb_s", "disk_write_mb_s", "disk_iops")
+        try:
+            io = psutil.disk_io_counters()
+        except Exception:
+            io = None
+        if io is None:                                          # not available (e.g. some VMs): omit, never 0
+            for k in keys:
+                self._cache.pop(k, None)
+            return
+        cur = (now, int(io.read_bytes), int(io.write_bytes), int(io.read_count) + int(io.write_count))
+        self._local["disk_io"] = {"read_bytes": io.read_bytes, "write_bytes": io.write_bytes,
+                                  "read_count": io.read_count, "write_count": io.write_count}
+        prev, self._io_prev = self._io_prev, cur
+        if prev is None:
+            return
+        dt = cur[0] - prev[0]
+        if dt <= 0 or any(c < p for c, p in zip(cur[1:], prev[1:])):
+            for k in keys:
+                self._cache.pop(k, None)
+            self._local["disk_io"]["counter_reset"] = True
+            return
+        self._cache["disk_read_mb_s"] = round((cur[1] - prev[1]) / dt / 1_000_000, 3)
+        self._cache["disk_write_mb_s"] = round((cur[2] - prev[2]) / dt / 1_000_000, 3)
+        self._cache["disk_iops"] = round((cur[3] - prev[3]) / dt, 2)
 
     def sample(self, now: float | None = None) -> dict[str, Any] | None:
         """One local stream record with whatever groups are due, or None when nothing is due."""
         now = time.monotonic() if now is None else now
-        due = [g for g in ("cpu", "memory", "disk", "network", "net_check") if self._due(g, now)]
+        due = [g for g in ("cpu", "memory", "disk", "disk_io", "network", "net_check") if self._due(g, now)]
         if not due:
             return None
         if "cpu" in due:
@@ -148,11 +185,14 @@ class HostSampler:
                 du = psutil.disk_usage(system_disk_root())
                 self._cache["disk_pct"] = round(float(du.percent), 2)
                 self._local["disk"] = {"total": du.total, "used": du.used, "free": du.free}
-                io = psutil.disk_io_counters()
-                if io is not None:
-                    self._local["disk_io"] = {"read_bytes": io.read_bytes, "write_bytes": io.write_bytes}
             except Exception:
                 self._cache.pop("disk_pct", None)
+            try:
+                self._cache["host_uptime_h"] = round((time.time() - psutil.boot_time()) / 3600, 2)
+            except Exception:
+                self._cache.pop("host_uptime_h", None)
+        if "disk_io" in due:
+            self._disk_io(now)
         if "network" in due:
             self._network(now)
         if "net_check" in due:
@@ -162,8 +202,8 @@ class HostSampler:
         self._write_status(due)
         if not self._cache:
             return None
-        return {"ts": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
-                "host": self.host_label, "metrics": dict(self._cache)}
+        self.last_collection_at = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        return {"ts": self.last_collection_at, "host": self.host_label, "origin": "real", "metrics": dict(self._cache)}
 
     def _write_status(self, due: list[str]) -> None:
         try:

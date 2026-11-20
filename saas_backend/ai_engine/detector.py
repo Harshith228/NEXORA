@@ -62,6 +62,10 @@ DETECT: dict[str, Spec] = {
     "req_count": Spec(10, 2.0, direction="down", min_drop_ratio=0.6),     # traffic collapse (schema 1.1)
     "db_conn_active": Spec(20, 2.0),
     "db_conn_errors": Spec(3, 1.0),
+    # schema 1.2 (real host)
+    "net_errors": Spec(5, 1.0),                 # interface errors per window
+    "net_drops": Spec(20, 2.0),                 # dropped packets per window
+    "disk_write_mb_s": Spec(40, 5.0),           # sustained write burst (e.g. runaway log / fill)
 }
 
 

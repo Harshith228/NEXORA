@@ -287,7 +287,7 @@ class SaasSender:
         except Exception:   # noqa: BLE001 - optional metrics
             cpu, mem = 0.0, 0.0
         payload = {
-            "schema_version": "1.1", "tenant_id": config.TENANT_ID, "collector_id": config.COLLECTOR_ID,
+            "schema_version": "1.2", "tenant_id": config.TENANT_ID, "collector_id": config.COLLECTOR_ID,
             "sent_at": _iso_ms(), "version": config.COLLECTOR_VERSION, "uptime_s": int(time.monotonic() - _START),
             "agent_cpu_pct": round(cpu, 2), "agent_mem_mb": round(mem, 2),
             "queue_pending": int(stats.get("pending", 0)), "queue_retrying": int(self.store.retrying_count()),
@@ -297,6 +297,12 @@ class SaasSender:
         }
         if self.last_success is not None:
             payload["last_successful_send_at"] = _iso_ms(self.last_success)
+        if config.TELEMETRY_MODE in ("real", "synthetic", "hybrid"):
+            payload["telemetry_mode"] = config.TELEMETRY_MODE
+        try:   # last time the sampler wrote a record to the local stream (absent when nothing was collected yet)
+            payload["last_collection_at"] = _iso_ms(datetime.fromtimestamp(Path(config.STREAM_PATH).stat().st_mtime, timezone.utc))
+        except OSError:
+            pass
         return payload
 
     def send_heartbeat(self) -> bool:

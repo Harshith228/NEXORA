@@ -192,6 +192,10 @@ async def heartbeat(request: Request, col: Collector = Depends(require_collector
         counters_json=json.dumps({k: getattr(hb, k) for k in (
             "raw_records_total", "fields_dropped_total", "secrets_redacted_total", "identifiers_pseudonymised_total",
             "payloads_approved_total", "last_successful_send_at", "uptime_s")})))
+    if hb.telemetry_mode is not None:
+        col.telemetry_mode = hb.telemetry_mode
+    if hb.last_collection_at is not None:
+        col.last_collection_at = parse_iso(hb.last_collection_at).replace(tzinfo=None)
     if col.expected_config_hash is None:
         col.expected_config_hash = hb.config_hash
     if col.status != "online":

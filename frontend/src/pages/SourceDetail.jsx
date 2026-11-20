@@ -8,11 +8,22 @@ import {
   EmptyState, ErrorState, KV, LoadingSkeleton, PageHeader, RefreshButton, StatusIndicator, TimeRangeSelector,
 } from '../components/ds'
 import { AnomalyCard, IncidentCard } from '../components/domain'
-import { HealthBadge, ago, fmtDateTime, fmtVal } from '../components/ui'
+import { HealthBadge, OriginBadge, ago, fmtDateTime, fmtVal } from '../components/ui'
 
 const CHARTS = [
   ['cpu_pct', 'CPU utilisation'], ['mem_pct', 'Memory utilisation'], ['disk_pct', 'Disk utilisation'],
   ['app_response_ms', 'Application response time'], ['latency_ms', 'Network latency'], ['packet_loss_pct', 'Packet loss'],
+]
+// contract 1.2 (real hosts). A chart/tile is shown only when this source actually reports the metric - never padded.
+const HOST_CHARTS = [
+  ['net_mbps', 'Network bandwidth'], ['disk_write_mb_s', 'Disk write'], ['disk_read_mb_s', 'Disk read'],
+  ['disk_iops', 'Disk I/O operations'], ['net_pkts_in_s', 'Packets in'], ['net_pkts_out_s', 'Packets out'],
+  ['net_errors', 'Network errors'], ['net_drops', 'Network drops'],
+]
+const HOST_TILES = [
+  ['net_mbps', 'Bandwidth', 'Mbps'], ['disk_read_mb_s', 'Disk read', 'MB/s'], ['disk_write_mb_s', 'Disk write', 'MB/s'],
+  ['disk_iops', 'Disk IOPS', null], ['net_pkts_in_s', 'Pkts in/s', null], ['net_pkts_out_s', 'Pkts out/s', null],
+  ['net_errors', 'Net errors', null], ['net_drops', 'Net drops', null], ['host_uptime_h', 'Host uptime', 'h'],
 ]
 
 function Panel({ title, subtitle, children }) {
@@ -44,7 +55,7 @@ function Detail({ sourceId }) {
   return (
     <div className="space-y-4">
       <PageHeader title={<span className="mono">{s.source_id}</span>}
-        badge={<HealthBadge state={s.health_state} stale={s.stale} />}
+        badge={<span className="flex items-center gap-2"><HealthBadge state={s.health_state} stale={s.stale} /><OriginBadge origin={s.data_origin} /></span>}
         description={s.health_reason}
         actions={<><Link className="btn" to="/infrastructure"><ArrowLeft size={14} />Inventory</Link><TimeRangeSelector /><RefreshButton onClick={d.refresh} loading={d.loading} /></>} />
 
@@ -61,6 +72,8 @@ function Detail({ sourceId }) {
             ['Reported by collector', s.reported_health ? <HealthBadge key="r" state={s.reported_health} /> : '—'],
             ['Trigger', s.health_trigger || '—'],
             ['App status', m.app_up === false ? 'down' : m.app_up ? 'up' : '—'],
+            ['Telemetry origin', <OriginBadge key="o" origin={s.data_origin} />],
+            ['Last received by SaaS (UTC)', fmtDateTime(s.last_received_at)],
           ]} />
           <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-6">
             {[['cpu_pct', 'CPU', '%'], ['mem_pct', 'Memory', '%'], ['disk_pct', 'Disk', '%'], ['latency_ms', 'Latency', 'ms'],
@@ -71,6 +84,16 @@ function Detail({ sourceId }) {
               </div>
             ))}
           </div>
+          {HOST_TILES.some(([k]) => m[k] != null) && (
+            <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3 xl:grid-cols-5" data-testid="host-tiles">
+              {HOST_TILES.filter(([k]) => m[k] != null).map(([k, label, unit]) => (
+                <div key={k} className="rounded-lg border border-line p-2">
+                  <div className="label">{label}</div>
+                  <div className="mt-0.5 text-sm font-semibold tabular-nums">{fmtVal(m[k], unit)}</div>
+                </div>
+              ))}
+            </div>
+          )}
         </section>
         <section className="card p-4">
           <h2 className="mb-3 flex items-center gap-2 text-sm font-semibold"><Server size={15} aria-hidden />Collector</h2>
@@ -81,6 +104,9 @@ function Detail({ sourceId }) {
               ['Last heartbeat', `${ago(c.heartbeat_age_s)} · ${fmtDateTime(c.last_heartbeat_at)}`],
               ['Version', c.version],
               ['Queue pending / retrying', `${c.queue.pending} / ${c.queue.retrying}`],
+              ['Telemetry mode', c.telemetry_mode ? c.telemetry_mode.toUpperCase() : 'not reported'],
+              ['Last collection (collector)', fmtDateTime(c.last_collection_at)],
+              ['Agent CPU / memory', `${c.agent_cpu_pct?.toFixed(1) ?? '—'}% / ${c.agent_mem_mb?.toFixed(0) ?? '—'} MB`],
               ['Config', c.config_status],
             ]} />
           )}
@@ -89,7 +115,7 @@ function Detail({ sourceId }) {
       </div>
 
       <div className="grid gap-3 lg:grid-cols-2 xl:grid-cols-3">
-        {CHARTS.map(([metric, title]) => (
+        {[...CHARTS, ...HOST_CHARTS.filter(([k]) => m[k] != null)].map(([metric, title]) => (
           <ChartCard key={metric} metric={metric} title={title} sourceId={s.source_id}
             thresholds={th[metric] ? [th[metric][1], th[metric][2]] : undefined} />
         ))}

@@ -36,6 +36,21 @@ export function HealthBadge({ state, stale, size = 'sm' }) {
   )
 }
 
+// Where the numbers come from. Never inferred: null = the payloads carried no label (pre-1.2 collector).
+const ORIGIN = {
+  real: { label: 'REAL', title: 'Measured on a real machine by the collector', color: '#15803d' },
+  synthetic: { label: 'SYNTHETIC', title: 'Generated demo / test data - not a real machine', color: '#b45309' },
+  hybrid: { label: 'HYBRID', title: 'This source reported both real and synthetic records', color: '#b91c1c' },
+}
+export function OriginBadge({ origin }) {
+  const o = ORIGIN[origin] || { label: 'UNLABELLED', title: 'The collector did not label this data (schema before 1.2)', color: '#6b7280' }
+  return (
+    <span title={o.title} data-testid="origin-badge"
+      className="inline-flex items-center rounded border px-1.5 py-0.5 text-[10px] font-bold tracking-wide"
+      style={{ color: o.color, borderColor: o.color }}>{o.label}</span>
+  )
+}
+
 export function SeverityBadge({ severity, pulse }) {
   const s = SEV[severity] || SEV.info
   return (
@@ -124,7 +139,9 @@ export function fmtVal(v, unit) {
   if (v == null) return '—'
   if (unit === '%') return `${Number(v).toFixed(1)}%`
   if (unit === 'ms') return `${Math.round(v).toLocaleString()} ms`
-  if (unit === 'Mbps') return `${Number(v).toFixed(0)} Mbps`
+  if (unit === 'Mbps') return `${Number(v) < 10 ? Number(v).toFixed(2) : Number(v).toFixed(0)} Mbps`
+  if (unit === 'MB/s') return `${Number(v).toFixed(2)} MB/s`
+  if (unit === 'h') return Number(v) >= 48 ? `${(Number(v) / 24).toFixed(1)} d` : `${Number(v).toFixed(1)} h`
   return typeof v === 'number' ? v.toLocaleString(undefined, { maximumFractionDigits: 2 }) : String(v)
 }
 export const ago = (s) => (s == null ? '—' : s < 60 ? `${Math.round(s)}s ago` : `${Math.round(s / 60)}m ago`)

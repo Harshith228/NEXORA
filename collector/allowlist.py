@@ -24,7 +24,9 @@ _TOP_LEVEL_FIELDS = {
     "health_state",
     "alert_context",
     "affected_services",
+    "data_origin",
 }
+_DATA_ORIGINS = {"real", "synthetic"}
 _METRIC_RANGES: dict[str, tuple[float, float]] = {
     "cpu_pct": (0.0, 100.0),
     "mem_pct": (0.0, 100.0),
@@ -41,6 +43,15 @@ _METRIC_RANGES: dict[str, tuple[float, float]] = {
     "db_conn_max": (0.0, 1_000_000.0),
     "db_size_mb": (0.0, 1_000_000_000_000.0),
     "db_conn_errors": (0.0, 1_000_000_000.0),
+    # schema 1.2: real-host rates / per-window deltas (never raw cumulative counters)
+    "disk_read_mb_s": (0.0, 100_000.0),
+    "disk_write_mb_s": (0.0, 100_000.0),
+    "disk_iops": (0.0, 10_000_000.0),
+    "net_pkts_in_s": (0.0, 100_000_000.0),
+    "net_pkts_out_s": (0.0, 100_000_000.0),
+    "net_errors": (0.0, 1_000_000_000.0),
+    "net_drops": (0.0, 1_000_000_000.0),
+    "host_uptime_h": (0.0, 1_000_000.0),
 }
 _EVENT_TYPES = {
     "cpu_anomaly",
@@ -79,6 +90,7 @@ def build_payload(
     health_state: str | None = None,
     alert_context: str | None = None,
     affected_services: list[str] | None = None,
+    data_origin: str | None = None,
 ) -> dict[str, Any]:
     """Build a candidate payload using configured identity and a pseudonymous source."""
     candidate: dict[str, Any] = {
@@ -102,6 +114,8 @@ def build_payload(
         candidate["alert_context"] = clean_context[:120]
     if affected_services is not None:
         candidate["affected_services"] = affected_services
+    if data_origin is not None:
+        candidate["data_origin"] = data_origin
     return candidate
 
 
@@ -259,6 +273,12 @@ def apply_allowlist(candidate: dict[str, Any]) -> tuple[dict[str, Any], list[dic
         clean["health_state"] = health
     elif "health_state" in candidate:
         _drop(dropped, "health_state", "invalid_value_or_wrong_type")
+
+    origin = candidate.get("data_origin")
+    if isinstance(origin, str) and origin in _DATA_ORIGINS:
+        clean["data_origin"] = origin
+    elif "data_origin" in candidate:
+        _drop(dropped, "data_origin", "invalid_value_or_wrong_type")
 
     context = candidate.get("alert_context")
     if isinstance(context, str):

@@ -91,6 +91,8 @@ class Collector(Base):
     environment: Mapped[str | None] = mapped_column(String(20))             # production | staging | dev | ...
     credential_issued_at: Mapped[datetime | None] = mapped_column(DateTime)
     credential_version: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    telemetry_mode: Mapped[str | None] = mapped_column(String(12))          # real | synthetic | hybrid (heartbeat 1.2)
+    last_collection_at: Mapped[datetime | None] = mapped_column(DateTime)   # collector-reported, heartbeat 1.2
 
 
 class ReceivedEvent(Base):
@@ -149,6 +151,8 @@ class Source(Base):
     health_reason: Mapped[str | None] = mapped_column(String(300))
     health_changed_at: Mapped[datetime | None] = mapped_column(DateTime)
     stale: Mapped[bool] = mapped_column(Boolean, default=False)
+    # real | synthetic | hybrid (both labels seen for this source) | NULL = unlabelled (pre-1.2 payloads)
+    data_origin: Mapped[str | None] = mapped_column(String(12))
 
 
 class HealthTransition(Base):
