@@ -43,6 +43,10 @@ DETECT: dict[str, Spec] = {
     "packet_loss_pct": Spec(1.0, 0.1),
     "app_response_ms": Spec(300, 25.0),
     "auth_failures": Spec(5, 1.0),
+    # schema 1.1 metrics from the customer-environment collector
+    "err_count": Spec(5, 1.0),
+    "db_conn_active": Spec(20, 2.0),
+    "db_conn_errors": Spec(3, 1.0),
 }
 
 

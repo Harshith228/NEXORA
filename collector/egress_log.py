@@ -62,8 +62,12 @@ def append_entry(
     redactions: list[str] | None = None,
     *,
     path: str | Path | None = None,
+    wire: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Append a payload status entry and extend the hash chain."""
+    """Append a payload status entry and extend the hash chain.
+
+    `wire` is the contract payload exactly as sent to the SaaS; its SHA-256 (`wire_sha256`) is what the SaaS reports
+    back for the event and is included in the entry hash. Entries without `wire` keep the original chain formula."""
     if status not in _STATUSES:
         raise ValueError(f"unsupported egress status: {status}")
     log_path = Path(path) if path is not None else EGRESS_PATH
@@ -73,6 +77,8 @@ def append_entry(
         log_path.parent.mkdir(parents=True, exist_ok=True)
         key = log_path.resolve()
         seq, prev_hash = _append_state(log_path)
+        wire_sha256 = (hashlib.sha256(_canonical_json(dict(wire)).encode("utf-8")).hexdigest()
+                       if wire is not None else "")
         entry: dict[str, Any] = {
             "seq": seq + 1,
             "ts_utc": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
@@ -82,8 +88,11 @@ def append_entry(
             "redactions": redactions or [],
             "payload_sha256": payload_sha256,
             "prev_hash": prev_hash,
-            "entry_hash": hashlib.sha256(f"{prev_hash}{payload_sha256}{status}".encode("utf-8")).hexdigest(),
+            "entry_hash": hashlib.sha256(f"{prev_hash}{payload_sha256}{status}{wire_sha256}".encode("utf-8")).hexdigest(),
         }
+        if wire is not None:
+            entry["wire"] = dict(wire)
+            entry["wire_sha256"] = wire_sha256
         with log_path.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(entry, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n")
         _APPEND_STATE[key] = (entry["seq"], entry["entry_hash"], log_path.stat().st_size)
@@ -97,9 +106,10 @@ def log_status(
     redactions: list[str] | None = None,
     *,
     path: str | Path | None = None,
+    wire: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Append a status update for a payload as a new chain entry."""
-    return append_entry(status, payload, dropped_fields, redactions, path=path)
+    return append_entry(status, payload, dropped_fields, redactions, path=path, wire=wire)
 
 
 def write_redaction_audit(
@@ -139,7 +149,12 @@ def verify_chain(path: str | Path | None = None) -> bool:
                 payload_sha256 = hashlib.sha256(_canonical_json(entry["payload"]).encode("utf-8")).hexdigest()
                 if entry.get("payload_sha256") != payload_sha256:
                     return False
-                expected_hash = hashlib.sha256(f"{prev_hash}{payload_sha256}{status}".encode("utf-8")).hexdigest()
+                wire_sha256 = ""
+                if "wire" in entry or "wire_sha256" in entry:
+                    wire_sha256 = hashlib.sha256(_canonical_json(entry.get("wire") or {}).encode("utf-8")).hexdigest()
+                    if entry.get("wire_sha256") != wire_sha256:
+                        return False
+                expected_hash = hashlib.sha256(f"{prev_hash}{payload_sha256}{status}{wire_sha256}".encode("utf-8")).hexdigest()
                 if entry.get("entry_hash") != expected_hash:
                     return False
                 prev_hash = expected_hash

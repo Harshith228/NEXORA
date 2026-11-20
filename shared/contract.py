@@ -18,6 +18,9 @@ from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 SCHEMA_VERSION = "1.0"
+# 1.1 = additive: database / service metrics and their context codes (Tier-1 collector on the customer environment).
+# Every 1.0 payload remains valid; the SaaS accepts both versions.
+SCHEMA_VERSIONS = ("1.0", "1.1")
 
 # --- Allow-listed metric keys with physical bounds --------------------------------------
 METRIC_BOUNDS: dict[str, tuple[float, float]] = {
@@ -31,27 +34,42 @@ METRIC_BOUNDS: dict[str, tuple[float, float]] = {
     "auth_failures": (0, 1_000_000),
     "auth_distinct_accounts": (0, 1_000_000),
     "auth_distinct_sources": (0, 1_000_000),
+    # schema 1.1 (database / service health)
+    "db_conn_active": (0, 1_000_000),
+    "db_conn_max": (0, 1_000_000),
+    "db_conn_errors": (0, 1_000_000_000),
+    "db_size_mb": (0, 1_000_000_000_000),
+    "req_count": (0, 1_000_000_000_000),
+    "err_count": (0, 1_000_000_000_000),
 }
 METRIC_UNITS = {
     "cpu_pct": "%", "mem_pct": "%", "disk_pct": "%", "net_mbps": "Mbps", "latency_ms": "ms",
     "packet_loss_pct": "%", "app_response_ms": "ms", "auth_failures": "count/window",
     "auth_distinct_accounts": "count", "auth_distinct_sources": "count",
+    "db_conn_active": "connections", "db_conn_max": "connections", "db_conn_errors": "count/window",
+    "db_size_mb": "MB", "req_count": "requests/window", "err_count": "errors/window",
 }
 METRIC_LABELS = {
     "cpu_pct": "CPU", "mem_pct": "Memory", "disk_pct": "Disk", "net_mbps": "Bandwidth",
     "latency_ms": "Latency", "packet_loss_pct": "Packet loss", "app_response_ms": "App response",
     "auth_failures": "Failed logins", "auth_distinct_accounts": "Distinct accounts",
     "auth_distinct_sources": "Distinct sources",
+    "db_conn_active": "DB connections", "db_conn_max": "DB connection limit", "db_conn_errors": "DB connection errors",
+    "db_size_mb": "DB size", "req_count": "Requests", "err_count": "Errors",
 }
 
 CONTEXT_CODES = (
     "HIGH_CPU", "HIGH_MEMORY", "HIGH_DISK", "HIGH_LATENCY", "PACKET_LOSS",
     "SLOW_APP_RESPONSE", "APP_DOWN", "AUTH_FAILURE_BURST", "LOCAL_ANOMALY",
+    # schema 1.1
+    "DB_UNAVAILABLE", "DB_RECOVERED", "SERVICE_DOWN", "DB_CONN_SATURATION", "ERROR_RATE_SPIKE", "SECRET_REDACTED",
 )
 ContextCode = Literal[
     "HIGH_CPU", "HIGH_MEMORY", "HIGH_DISK", "HIGH_LATENCY", "PACKET_LOSS",
     "SLOW_APP_RESPONSE", "APP_DOWN", "AUTH_FAILURE_BURST", "LOCAL_ANOMALY",
+    "DB_UNAVAILABLE", "DB_RECOVERED", "SERVICE_DOWN", "DB_CONN_SATURATION", "ERROR_RATE_SPIKE", "SECRET_REDACTED",
 ]
+SchemaVersion = Literal["1.0", "1.1"]
 HealthState = Literal["excellent", "good", "fair", "poor"]
 Severity = Literal["info", "warning", "critical"]
 Category = Literal["metrics", "security_summary", "local_alert"]
@@ -90,6 +108,14 @@ class Metrics(BaseModel):
     auth_failures: Optional[int] = Field(None, ge=0, le=1_000_000)
     auth_distinct_accounts: Optional[int] = Field(None, ge=0, le=1_000_000)
     auth_distinct_sources: Optional[int] = Field(None, ge=0, le=1_000_000)
+    # schema 1.1 — database / service health (all optional; 1.0 payloads never carry them)
+    db_up: Optional[bool] = None
+    db_conn_active: Optional[int] = Field(None, ge=0, le=1_000_000)
+    db_conn_max: Optional[int] = Field(None, ge=0, le=1_000_000)
+    db_conn_errors: Optional[int] = Field(None, ge=0, le=1_000_000_000)
+    db_size_mb: Optional[float] = Field(None, ge=0, le=1_000_000_000_000)
+    req_count: Optional[int] = Field(None, ge=0, le=1_000_000_000_000)
+    err_count: Optional[int] = Field(None, ge=0, le=1_000_000_000_000)
 
 
 RedactionRuleId = Literal["R-PKEY", "R-URLCRED", "R-BEARER", "R-JWT", "R-AWSKEY", "R-APIKEY", "R-PASSWORD",
@@ -114,7 +140,7 @@ class EgressPayload(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    schema_version: Literal["1.0"]
+    schema_version: SchemaVersion
     event_id: str = Field(pattern=_UUID_RE)
     tenant_id: str = Field(pattern=r"^tenant-[a-z0-9-]{1,32}$")
     collector_id: str = Field(pattern=r"^col-[a-z0-9-]{1,40}$")
@@ -152,7 +178,7 @@ class HeartbeatPayload(BaseModel):
 
     model_config = ConfigDict(extra="forbid", strict=True)
 
-    schema_version: Literal["1.0"]
+    schema_version: SchemaVersion
     tenant_id: str = Field(pattern=r"^tenant-[a-z0-9-]{1,32}$")
     collector_id: str = Field(pattern=r"^col-[a-z0-9-]{1,40}$")
     sent_at: str = Field(pattern=_TS_RE)
@@ -193,6 +219,7 @@ def schema_description() -> dict:
     """Machine-readable description of the allow-list (shown in both consoles)."""
     return {
         "schema_version": SCHEMA_VERSION,
+        "accepted_schema_versions": list(SCHEMA_VERSIONS),
         "payload_fields": ALLOWED_PAYLOAD_FIELDS,
         "metric_fields": ALLOWED_METRIC_FIELDS,
         "processing_fields": ALLOWED_PROCESSING_FIELDS,

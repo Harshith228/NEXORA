@@ -69,6 +69,10 @@ class QueueStore:
                     INSERT OR IGNORE INTO counters(key, value) VALUES ('stream_offset', 0);
                     """
                 )
+                # additive, idempotent migration for existing outboxes: the exact contract bytes sent to the SaaS
+                columns = {row[1] for row in connection.execute("PRAGMA table_info(outbox)").fetchall()}
+                if "wire" not in columns:
+                    connection.execute("ALTER TABLE outbox ADD COLUMN wire TEXT")
             finally:
                 connection.close()
 
@@ -98,6 +102,7 @@ class QueueStore:
         payload: dict[str, Any],
         payload_id: str,
         created_at: float,
+        wire: str | None = None,
     ) -> bool:
         """Insert one pending row unless that payload id already exists."""
         existing = connection.execute("SELECT 1 FROM outbox WHERE payload_id = ?", (payload_id,)).fetchone()
@@ -112,10 +117,10 @@ class QueueStore:
         cursor = connection.execute(
             """
             INSERT OR IGNORE INTO outbox
-                (payload_id, event_time_utc, body, status, attempts, created_at)
-            VALUES (?, ?, ?, 'pending', 0, ?)
+                (payload_id, event_time_utc, body, status, attempts, created_at, wire)
+            VALUES (?, ?, ?, 'pending', 0, ?, ?)
             """,
-            (payload_id, event_time, body, created_at),
+            (payload_id, event_time, body, created_at, wire),
         )
         return cursor.rowcount == 1
 
@@ -157,8 +162,9 @@ class QueueStore:
         finally:
             connection.close()
 
-    def enqueue_many_with_offset(self, payloads: list[dict[str, Any]], new_offset: int) -> int:
-        """Atomically insert already-IDed payloads and update the stream offset."""
+    def enqueue_many_with_offset(self, payloads: list[dict[str, Any]], new_offset: int,
+                                 wires: dict[str, str] | None = None) -> int:
+        """Atomically insert already-IDed payloads (+ optional contract wire bytes) and update the stream offset."""
         if not isinstance(payloads, list) or any(not isinstance(payload, dict) for payload in payloads):
             raise TypeError("payloads must be a list of dictionaries")
         if isinstance(new_offset, bool) or not isinstance(new_offset, int) or new_offset < 0:
@@ -171,7 +177,7 @@ class QueueStore:
                 payload_id = payload.get("payload_id")
                 if not isinstance(payload_id, str) or not payload_id:
                     raise ValueError("every payload must contain a non-empty payload_id")
-                if self._insert_payload(connection, payload, payload_id, time.time()):
+                if self._insert_payload(connection, payload, payload_id, time.time(), (wires or {}).get(payload_id)):
                     inserted += 1
             connection.execute("UPDATE counters SET value = ? WHERE key = 'stream_offset'", (new_offset,))
             connection.commit()
@@ -214,7 +220,7 @@ class QueueStore:
         try:
             rows = connection.execute(
                 """
-                SELECT payload_id, event_time_utc, body, status, attempts, created_at, sent_at, acked_at
+                SELECT payload_id, event_time_utc, body, status, attempts, created_at, sent_at, acked_at, wire
                 FROM outbox WHERE status = 'pending'
                 ORDER BY event_time_utc ASC, payload_id ASC LIMIT ?
                 """,

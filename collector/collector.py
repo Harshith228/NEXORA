@@ -16,6 +16,7 @@ from queue_store import QueueStore
 from redact import redact_text
 from sender import Sender
 from _shared import UUID4_RE, stable_event_id
+from contract_adapter import ContractError, to_contract, wire as contract_wire
 
 MALFORMED_JSON_LINES = 0
 
@@ -30,6 +31,10 @@ _STRUCTURAL_FORMATS = {
     "tenant_id": re.compile(r"^tenant-[a-z0-9-]{1,32}$"),
     "collector_id": re.compile(r"^col-[a-z0-9-]{1,40}$"),
     "collector_version": re.compile(r"^\d+\.\d+\.\d+$"),
+    # contract-shaped payloads (what actually leaves)
+    "event_id": UUID4_RE,
+    "event_time": re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$"),
+    "window_start": re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$"),
 }
 
 
@@ -159,6 +164,7 @@ class TelemetryCollector:
             )
 
         accepted: list[dict[str, Any]] = []
+        wires: dict[str, str] = {}
         for descriptor in descriptors:
             candidate = build_payload(
                 host,
@@ -176,8 +182,19 @@ class TelemetryCollector:
             candidate["payload_id"] = payload_id
             if descriptor.get("secret_redaction") and raw_line is not None and redacted_line is not None:
                 write_redaction_audit(payload_id, raw_line, redacted_line, path=self.audit_path)
-            clean, dropped = apply_allowlist(candidate)
-            blocked, safety_redactions = safety_scan(clean)
+            clean, dropped = apply_allowlist(candidate)                       # gate 1: deny-by-default allow-list
+            try:
+                contract, contract_dropped = to_contract(clean, host)          # gate 2: strict shared contract
+            except ContractError as exc:
+                self.blocked_count += 1
+                append_entry("blocked", _safe_blocked_value(clean),
+                             [*dropped, {"field": "payload", "reason": str(exc)[:200]}], redactions, path=self.egress_path)
+                continue
+            dropped = [*dropped, *contract_dropped]
+            blocked, safety_redactions = safety_scan(clean)                    # gate 3: payload-wide secret scan
+            if not blocked:
+                blocked, more = safety_scan(contract)
+                safety_redactions = [*safety_redactions, *more]
             if blocked:
                 self.blocked_count += 1
                 safe_blocked = _safe_blocked_value(clean)
@@ -189,11 +206,12 @@ class TelemetryCollector:
                     path=self.egress_path,
                 )
                 continue
-            append_entry("queued", clean, dropped, redactions, path=self.egress_path)
+            append_entry("queued", clean, dropped, redactions, path=self.egress_path, wire=contract)
+            wires[payload_id] = contract_wire(contract)[0]
             accepted.append(clean)
 
         if accepted:
-            self.store.enqueue_many_with_offset(accepted, new_offset)
+            self.store.enqueue_many_with_offset(accepted, new_offset, wires)
         else:
             self.store.set_offset(new_offset)
         return accepted

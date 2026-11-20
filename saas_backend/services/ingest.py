@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from saas_backend.ai_engine import detector
-from saas_backend.correlation.engine import correlate
+from saas_backend.correlation.engine import EVENT_SIGNALS, correlate, record_event_signal
 from saas_backend.models.models import Collector, IngestAudit, MetricPoint, ReceivedEvent, Source
 from saas_backend.services.health import evaluate_source, tenant_thresholds
 from shared.contract import EgressPayload, canonical_json, parse_iso, sha256_hex
@@ -22,7 +22,9 @@ log = logging.getLogger("saas.ingest")
 MAX_BATCH = 500
 MAX_EVENT_BYTES = 8 * 1024
 NUMERIC_METRICS = ("cpu_pct", "mem_pct", "disk_pct", "net_mbps", "latency_ms", "packet_loss_pct",
-                   "app_response_ms", "auth_failures")
+                   "app_response_ms", "auth_failures",
+                   # schema 1.1 (only present in payloads from the customer-environment collector)
+                   "err_count", "req_count", "db_conn_active", "db_conn_errors", "db_size_mb")
 
 
 class BadRequest(Exception):
@@ -187,7 +189,14 @@ def reprocess_pending(db: Session, now: datetime, stale_after_s: float, max_atte
 
 def _process(db: Session, p: EgressPayload, now: datetime, thresholds: dict) -> Source | None:
     if p.category != "metrics":
-        return None   # security summaries are stored as received events; detection uses metrics payloads
+        # schema 1.1: locally detected service/database/auth events become correlated evidence (counts only).
+        # schema 1.0 summaries/alerts are stored as received events exactly as before.
+        if p.schema_version == "1.1" and p.context_code in EVENT_SIGNALS:
+            count = p.context_params.get("count", 1)
+            record_event_signal(db, p.tenant_id, p.source_id, p.collector_id, p.context_code,
+                                int(count) if isinstance(count, (int, float)) else 1, p.severity,
+                                _naive(p.event_time), now)
+        return None
     et = _naive(p.event_time)
     ws = _naive(p.window_start)
     src = db.get(Source, (p.tenant_id, p.source_id))

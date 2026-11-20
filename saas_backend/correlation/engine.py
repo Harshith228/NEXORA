@@ -24,6 +24,19 @@ from shared.health import HEALTH_ORDER
 CORRELATION_WINDOW_S = 120
 AUTO_RESOLVE_QUIET_S = 90
 NETWORK_METRICS = {"latency_ms", "packet_loss_pct"}
+# Event signals (schema 1.1): locally detected service / database events reported as an enumerated context_code.
+# They are stored as evidence rows (method "local_event") and correlated like anomalies. A database outage affects
+# the services that depend on it, so event signals on the same collector join the same incident.
+EVENT_SIGNALS = {"DB_UNAVAILABLE": "db_unavailable", "SERVICE_DOWN": "service_down",
+                 "DB_CONN_SATURATION": "db_conn_saturation", "ERROR_RATE_SPIKE": "error_rate",
+                 "AUTH_FAILURE_BURST": "auth_failures"}
+SIGNAL_LABELS = {"db_unavailable": "Database unavailable", "service_down": "Service down",
+                 "db_conn_saturation": "DB connection saturation", "error_rate": "Error-rate spike"}
+DEPENDENCY_SIGNALS = {"db_unavailable", "service_down", "db_conn_saturation", "error_rate"}
+
+
+def label_of(metric: str) -> str:
+    return METRIC_LABELS.get(metric) or SIGNAL_LABELS.get(metric, metric)
 
 
 @dataclass(frozen=True)
@@ -70,6 +83,22 @@ ACTIONS = {
     "EXPAND_DISK": Action("EXPAND_DISK", "Free or expand disk capacity",
                           "Disk usage rose significantly above baseline; running out of space causes outages.",
                           ("disk_pct",)),
+    "CHECK_DB_AVAILABILITY": Action("CHECK_DB_AVAILABILITY", "Check database availability and failover status",
+                                    "The collector reported the database as unreachable on consecutive probes while "
+                                    "dependent services failed; restoring the database is the most likely fix.",
+                                    ("db_unavailable",)),
+    "CHECK_DB_CONNECTIONS": Action("CHECK_DB_CONNECTIONS", "Inspect database connection usage and pool limits",
+                                   "Active connections approached the configured maximum; a connection leak or a "
+                                   "traffic surge can exhaust the pool and block new requests.", ("db_conn_saturation",)),
+    "RAISE_POOL_LIMIT": Action("RAISE_POOL_LIMIT", "Temporarily raise the connection-pool limit",
+                               "Relieves connection exhaustion while the cause is investigated. Reversible.",
+                               ("db_conn_saturation",), "remediate"),
+    "CHECK_SERVICE_HEALTH": Action("CHECK_SERVICE_HEALTH", "Check the affected service's process and recent changes",
+                                   "The service failed its health check on consecutive probes; confirm whether the "
+                                   "process crashed, was redeployed or lost a dependency.", ("service_down", "error_rate")),
+    "RESTART_DEPENDENT_SERVICES": Action("RESTART_DEPENDENT_SERVICES", "Restart dependent services after the database recovers",
+                                         "Services may hold broken connections after a database outage. Reversible.",
+                                         ("service_down",), "remediate"),
     "CHECK_COLLECTOR": Action("CHECK_COLLECTOR", "Check the collector host and its network path",
                               "No heartbeat has been received within the timeout; health of every source behind "
                               "this collector is unknown.", ()),
@@ -83,9 +112,24 @@ class Rule:
     title: str
     cause: str
     actions: tuple[str, ...]
+    any_of: frozenset = frozenset()          # at least one of these must also be present (if non-empty)
 
 
 RULES: list[Rule] = [
+    # --- schema 1.1 event rules (need event signals; incidents with only metric anomalies never match them)
+    Rule("R-DB-01", frozenset({"db_unavailable"}), "Database outage impacting banking services",
+         "Probable cause — hypothesis: the database became unavailable and dependent application/API services are "
+         "failing as a consequence.", ("CHECK_DB_AVAILABILITY", "CHECK_SERVICE_HEALTH", "RESTART_DEPENDENT_SERVICES"),
+         frozenset({"service_down", "error_rate"})),
+    Rule("R-DB-03", frozenset({"db_unavailable"}), "Database unavailable",
+         "Probable cause — hypothesis: the database instance or its network path is down.",
+         ("CHECK_DB_AVAILABILITY",)),
+    Rule("R-DB-02", frozenset({"db_conn_saturation"}), "Database connection saturation",
+         "Probable cause — hypothesis: a connection leak or traffic surge is exhausting the database connection pool.",
+         ("CHECK_DB_CONNECTIONS", "RAISE_POOL_LIMIT")),
+    Rule("R-SVC-01", frozenset({"service_down"}), "Service unavailable",
+         "Probable cause — hypothesis: the service process crashed, was redeployed or lost a dependency.",
+         ("CHECK_SERVICE_HEALTH",)),
     Rule("R-RES-01", frozenset({"cpu_pct", "mem_pct", "app_response_ms"}), "Application performance degradation",
          "Resource exhaustion — concurrent CPU and memory saturation is likely degrading application response time.",
          ("INVESTIGATE_PROCESSES", "REVIEW_WORKLOAD", "SCALE_OUT", "RESTART_SERVICE")),
@@ -126,7 +170,7 @@ COLLECTOR_RULE = Rule("R-COL-01", frozenset(), "Collector offline — telemetry 
 
 def match_rule(signals: set[str]) -> Rule | None:
     for r in RULES:
-        if r.requires <= signals:
+        if r.requires <= signals and (not r.any_of or r.any_of & signals):
             return r
     return None
 
@@ -154,7 +198,9 @@ def correlate(db: Session, anomaly: Anomaly, collector_id: str, now: datetime) -
             same_source = anomaly.source_id in sources
             network_wide = (anomaly.metric in NETWORK_METRICS and signals & NETWORK_METRICS
                             and c.collector_id == collector_id)
-            if same_source or network_wide:
+            dependency_wide = (anomaly.metric in DEPENDENCY_SIGNALS and signals & DEPENDENCY_SIGNALS
+                               and c.collector_id == collector_id)
+            if same_source or network_wide or dependency_wide:
                 inc = c
                 break
         if inc is None:
@@ -178,7 +224,7 @@ def refresh_incident(db: Session, inc: Incident, now: datetime) -> None:
     signals, sources, sev = {}, [], "info"
     for a in sorted(anomalies, key=lambda a: a.detected_at):
         key = (a.metric, a.source_id)
-        signals[key] = {"metric": a.metric, "label": METRIC_LABELS.get(a.metric, a.metric), "source_id": a.source_id,
+        signals[key] = {"metric": a.metric, "label": label_of(a.metric), "source_id": a.source_id,
                         "observed": a.observed, "peak": a.peak, "expected_low": a.expected_low,
                         "expected_high": a.expected_high, "robust_z": a.robust_z, "severity": a.severity,
                         "anomaly_id": a.id, "detected_at": a.detected_at.isoformat() + "Z"}
@@ -192,13 +238,18 @@ def refresh_incident(db: Session, inc: Incident, now: datetime) -> None:
     inc.source_ids_json = json.dumps(sources)
     inc.severity = _sev_max(inc.severity, sev)
     inc.updated_at = now
-    evidence = "; ".join(f"{s['label']} on {s['source_id']}: peak {fmt(s['metric'], s['peak'])} vs expected "
-                         f"{fmt(s['metric'], s['expected_low'])}–{fmt(s['metric'], s['expected_high'])}" for s in sig_list)
+    reasons = {(a.metric, a.source_id): a for a in anomalies}
+    evidence = "; ".join(
+        (f"{s['label']} on {s['source_id']}: {reasons[(s['metric'], s['source_id'])].reason}"
+         if reasons[(s['metric'], s['source_id'])].method == EVENT_METHOD else
+         f"{s['label']} on {s['source_id']}: peak {fmt(s['metric'], s['peak'])} vs expected "
+         f"{fmt(s['metric'], s['expected_low'])}–{fmt(s['metric'], s['expected_high'])}") for s in sig_list)
     if rule:
         matched = len(rule.requires & metric_set)
         explanation = (f"Grouped {len(anomalies)} anomal{'y' if len(anomalies) == 1 else 'ies'} across "
                        f"{len(sources)} source(s) occurring within {CORRELATION_WINDOW_S}s. Matched correlation rule "
-                       f"{rule.id} (requires {', '.join(sorted(METRIC_LABELS[m] for m in rule.requires))}; "
+                       f"{rule.id} (requires {', '.join(sorted(label_of(m) for m in rule.requires))}"
+                       f"{'; plus one of ' + ', '.join(sorted(label_of(m) for m in rule.any_of)) if rule.any_of else ''}; "
                        f"{matched}/{len(rule.requires)} present). Evidence — {evidence}. "
                        "The probable cause is a hypothesis inferred from correlated signals, not a confirmed root cause.")
         if rule.id != inc.rule_id:
@@ -213,7 +264,10 @@ def _evidence_for(action: Action, signals: dict) -> str:
     parts = []
     for (metric, sid), s in signals.items():
         if metric in action.evidence:
-            parts.append(f"{s['label']} {fmt(metric, s['peak'])} on {sid} (expected ≤ {fmt(metric, s['expected_high'])})")
+            if metric in SIGNAL_LABELS:
+                parts.append(f"{s['label']} on {sid} ({fmt(metric, s['peak'])} locally detected event(s))")
+            else:
+                parts.append(f"{s['label']} {fmt(metric, s['peak'])} on {sid} (expected ≤ {fmt(metric, s['expected_high'])})")
     return "; ".join(parts)
 
 
@@ -221,6 +275,10 @@ def _regenerate_recommendations(db: Session, inc: Incident, rule: Rule, signals:
     for r in db.scalars(select(Recommendation).where(Recommendation.incident_id == inc.id,
                                                      Recommendation.status == "proposed")).all():
         db.delete(r)
+    # Flush the deletions first: the session does not autoflush, so without this the just-deleted proposed
+    # recommendations were still counted as "existing" and their actions were skipped when the matched rule
+    # changed (e.g. R-CPU-01 -> R-RES-04 lost INVESTIGATE_PROCESSES; R-DB-03 -> R-DB-01 lost CHECK_DB_AVAILABILITY).
+    db.flush()
     existing = {r.action_code for r in db.scalars(select(Recommendation).where(
         Recommendation.incident_id == inc.id)).all()}
     for code in rule.actions:
@@ -269,5 +327,40 @@ def resolve(db: Session, inc: Incident, now: datetime, note: str, actor: str) ->
                     detail=json.dumps({"note": note})))
 
 
-__all__ = ["correlate", "refresh_incident", "open_collector_incident", "resolve", "RULES", "ACTIONS",
-           "HEALTH_ORDER", "AUTO_RESOLVE_QUIET_S"]
+EVENT_METHOD = "Local event detection by the collector (context_code; counts only)"
+EVENT_MERGE_S = 120
+
+
+def record_event_signal(db: Session, tenant_id: str, source_id: str, collector_id: str, code: str, count: int,
+                        severity: str, event_time: datetime, now: datetime) -> Incident | None:
+    """Turn a schema-1.1 event (context_code + numeric count) into an evidence row and correlate it."""
+    metric = EVENT_SIGNALS.get(code)
+    if metric is None:
+        return None
+    sev = "critical" if severity == "critical" else "warning"
+    active = db.scalar(select(Anomaly).where(
+        Anomaly.tenant_id == tenant_id, Anomaly.source_id == source_id, Anomaly.metric == metric,
+        Anomaly.status == "active", Anomaly.last_seen_at >= now - timedelta(seconds=EVENT_MERGE_S)))
+    if active:
+        active.observed = float(count)
+        active.peak = max(active.peak, float(count))
+        active.points += 1
+        active.last_seen_at = now
+        active.event_time = max(active.event_time, event_time)
+        anomaly = active
+    else:
+        label = label_of(metric)
+        anomaly = Anomaly(tenant_id=tenant_id, source_id=source_id, metric=metric, observed=float(count),
+                          peak=float(count), baseline_median=0.0, baseline_mad=0.0, baseline_points=0,
+                          expected_low=0.0, expected_high=0.0, robust_z=0.0, deviation_pct=0.0, severity=sev,
+                          method=EVENT_METHOD,
+                          reason=(f"{label}: the collector reported context code {code} (count {count}); detected "
+                                  "locally from consecutive probe results — no raw data was transmitted."),
+                          breach_time=event_time, event_time=event_time, detected_at=now, last_seen_at=now)
+        db.add(anomaly)
+        db.flush()
+    return correlate(db, anomaly, collector_id, now)
+
+
+__all__ = ["correlate", "record_event_signal", "refresh_incident", "open_collector_incident", "resolve", "RULES", "ACTIONS",
+           "HEALTH_ORDER", "AUTO_RESOLVE_QUIET_S", "EVENT_SIGNALS"]
