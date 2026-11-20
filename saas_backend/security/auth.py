@@ -113,6 +113,7 @@ class Principal:
     user_id: int | None = None
     jti: str | None = None
     token_exp: datetime | None = None
+    app: str = "app"
 
     @property
     def permissions(self) -> list[str]:
@@ -140,8 +141,22 @@ def require_user(request: Request, authorization: str | None = Header(None),
         tenant = db.get(Tenant, user.tenant_id)
         if tenant is None or tenant.status != "active":
             raise HTTPException(403, "tenant suspended")
+    app = claims.get("app", "app")
+    scope = APP_SCOPES.get(app)
+    if scope is not None and not request.url.path.startswith(scope):
+        # independent authorisation per application: e.g. a NEXORA Collector session cannot call SaaS AIOps APIs
+        raise HTTPException(403, f"this {app} session cannot access this endpoint")
     exp = datetime.fromtimestamp(claims["exp"], tz=timezone.utc).replace(tzinfo=None)
-    return Principal(user.username, user.role, user.tenant_id, user.id, claims["jti"], exp)
+    return Principal(user.username, user.role, user.tenant_id, user.id, claims["jti"], exp, app)
+
+
+# Endpoints reachable per web application. None = unrestricted (the SaaS Orchestrator, and legacy tokens).
+APP_SCOPES: dict[str, tuple[str, ...] | None] = {
+    "app": None,
+    "collector": ("/api/v1/auth/", "/api/v1/identity/", "/api/v1/admin/enrollment-tokens",
+                  "/api/v1/admin/collectors", "/api/v1/collector-app/"),
+    "onboard": ("/api/v1/auth/", "/api/v1/identity/", "/api/v1/me/"),
+}
 
 
 @dataclass

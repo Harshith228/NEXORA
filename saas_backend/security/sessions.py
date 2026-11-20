@@ -35,12 +35,16 @@ def _sha(v: str) -> str:
 
 
 # ------------------------------------------------------------------ access tokens
-def issue_access_token(user: User, secret: str, ttl_minutes: float) -> tuple[str, str, datetime]:
+APPS = ("app", "collector", "onboard")
+
+
+def issue_access_token(user: User, secret: str, ttl_minutes: float, app: str = "app") -> tuple[str, str, datetime]:
+    """`app` scopes the token to one web application (enforced in require_user); tokens without it count as app."""
     now = utcnow()
     jti = str(uuid.uuid4())
     exp = now + timedelta(minutes=ttl_minutes)
     token = jwt.encode({"sub": str(user.id), "uname": user.username, "jti": jti, "ver": user.token_version,
-                        "iat": int(_ts(now)), "exp": int(_ts(exp))}, secret, algorithm=JWT_ALG)
+                        "app": app, "iat": int(_ts(now)), "exp": int(_ts(exp))}, secret, algorithm=JWT_ALG)
     return token, jti, exp
 
 
@@ -65,7 +69,8 @@ def is_revoked(db: Session, jti: str) -> bool:
 # ------------------------------------------------------------------ refresh tokens
 def issue_refresh_token(db: Session, user: User, ttl_hours: float, family_id: str | None = None, *,
                         persistent: bool = False, absolute_expires_at=None, session_started_at=None,
-                        user_agent: str | None = None, client_ip: str | None = None) -> tuple[str, RefreshToken]:
+                        user_agent: str | None = None, client_ip: str | None = None,
+                        audience: str = "app") -> tuple[str, RefreshToken]:
     """Issue one refresh token. `absolute_expires_at` caps the session: rotation never extends past it."""
     raw = "rt_" + secrets.token_urlsafe(32)
     now = utcnow()
@@ -76,7 +81,8 @@ def issue_refresh_token(db: Session, user: User, ttl_hours: float, family_id: st
                       family_id=family_id or str(uuid.uuid4()), issued_at=now, expires_at=exp,
                       persistent=persistent, absolute_expires_at=absolute_expires_at,
                       session_started_at=session_started_at or now,
-                      user_agent=(user_agent or "")[:160] or None, client_ip=(client_ip or "")[:45] or None)
+                      user_agent=(user_agent or "")[:160] or None, client_ip=(client_ip or "")[:45] or None,
+                      audience=audience)
     db.add(rt)
     return raw, rt
 
@@ -110,7 +116,8 @@ def rotate_refresh_token(db: Session, raw: str, ttl_hours: float, persistent_ttl
     new_raw, new_rt = issue_refresh_token(db, user, ttl, family_id=rt.family_id, persistent=bool(rt.persistent),
                                           absolute_expires_at=rt.absolute_expires_at,
                                           session_started_at=rt.session_started_at or rt.issued_at,
-                                          user_agent=rt.user_agent, client_ip=client_ip or rt.client_ip)
+                                          user_agent=rt.user_agent, client_ip=client_ip or rt.client_ip,
+                                          audience=rt.audience or "app")
     rt.revoked_at, rt.revoke_reason, rt.replaced_by = now, "rotated", new_rt.id
     return user, new_raw, new_rt
 
@@ -125,6 +132,11 @@ def revoke_user_sessions(db: Session, user: User, reason: str) -> None:
     user.token_version = (user.token_version or 0) + 1
     db.execute(update(RefreshToken).where(RefreshToken.user_id == user.id, RefreshToken.revoked_at.is_(None))
                .values(revoked_at=utcnow(), revoke_reason=reason))
+
+
+def audience_of(db: Session, raw: str) -> str | None:
+    rt = db.scalar(select(RefreshToken).where(RefreshToken.token_hash == _sha(raw)))
+    return (rt.audience or "app") if rt else None
 
 
 def family_of(db: Session, raw: str) -> str | None:

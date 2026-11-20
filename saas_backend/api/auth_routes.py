@@ -23,7 +23,7 @@ from saas_backend.models.models import AuditLog, Invitation, RefreshToken, Tenan
 from saas_backend.security.auth import (Principal, get_db, hash_password, needs_rehash, require_user,
                                         verify_password)
 from saas_backend.security.rbac import APPLICANT, permissions_for
-from saas_backend.security.sessions import (REFRESH_COOKIE, REFRESH_COOKIE_PATH, RefreshError, consume_reset_token,
+from saas_backend.security.sessions import (REFRESH_COOKIE, REFRESH_COOKIE_PATH, RefreshError, audience_of, consume_reset_token,
                                             family_of, issue_access_token, issue_refresh_token, issue_reset_token,
                                             password_problems, revoke_access_token, revoke_family,
                                             revoke_user_sessions, rotate_refresh_token)
@@ -92,33 +92,49 @@ def find_user(db: Session, identifier: str) -> User | None:
             or db.scalar(select(User).where(User.username == ident.lower())))
 
 
+APP_COOKIES = {"app": REFRESH_COOKIE, "collector": REFRESH_COOKIE + "_collector", "onboard": REFRESH_COOKIE + "_onboard"}
+
+
+def app_of(request: Request) -> str:
+    """Which web application is calling (X-Nexora-App). Each has its own refresh cookie and token audience."""
+    app = (request.headers.get("x-nexora-app") or "app").strip().lower()
+    return app if app in APP_COOKIES else "app"
+
+
+def login_app(request: Request) -> str:
+    """Password / invitation sign-in yields an onboard or SaaS session — never a collector one (handoff only)."""
+    app = app_of(request)
+    return "onboard" if app == "collector" else app
+
+
 def _session_response(request: Request, db: Session, user: User, family_id: str | None = None,
                       raw_refresh: str | None = None, rt: RefreshToken | None = None,
-                      remember: bool = False) -> JSONResponse:
+                      remember: bool = False, app: str = "app") -> JSONResponse:
     """Access token in the body (kept in memory by the SPA) + refresh token in an HttpOnly cookie.
 
     Normal sign-in: session cookie (no Max-Age, gone when the browser closes) and an absolute cap of
     session_max_hours. Remember me: persistent cookie and an absolute cap of remember_me_days. Rotation never
     extends either cap."""
     st = request.app.state.settings
-    token, _, exp = issue_access_token(user, st.jwt_secret, st.access_token_minutes)
+    token, _, exp = issue_access_token(user, st.jwt_secret, st.access_token_minutes, app)
     if raw_refresh is None:
         now = utcnow()
         cap = now + (timedelta(days=st.remember_me_days) if remember else timedelta(hours=st.session_max_hours))
         ttl = st.remember_me_days * 24 if remember else st.refresh_token_hours
         raw_refresh, rt = issue_refresh_token(db, user, ttl, family_id, persistent=remember, absolute_expires_at=cap,
                                               user_agent=request.headers.get("user-agent"),
-                                              client_ip=request.client.host if request.client else None)
+                                              client_ip=request.client.host if request.client else None,
+                                              audience=app)
     db.commit()
     resp = JSONResponse({"token": token, "access_token": token, "token_type": "bearer",
                          "expires_in": int(st.access_token_minutes * 60), "expires_at": to_iso(exp),
                          "session": {"persistent": bool(rt.persistent) if rt else False,
                                      "expires_at": to_iso(rt.expires_at) if rt else None},
-                         "user": _user_json(user)})
+                         "app": app, "user": _user_json(user)})
     max_age = None
     if rt is not None and rt.persistent:
         max_age = max(1, int((rt.expires_at - utcnow()).total_seconds()))
-    resp.set_cookie(REFRESH_COOKIE, raw_refresh, max_age=max_age, httponly=True,
+    resp.set_cookie(APP_COOKIES[app], raw_refresh, max_age=max_age, httponly=True,
                     secure=st.cookie_secure, samesite="strict", path=REFRESH_COOKIE_PATH)
     return resp
 
@@ -205,13 +221,17 @@ def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
         user.password_hash = hash_password(req.password)
     _audit(db, user.username, user.tenant_id, "login", remember=req.remember,
            ip=request.client.host if request.client else None)
-    return _session_response(request, db, user, remember=req.remember)
+    return _session_response(request, db, user, remember=req.remember, app=login_app(request))
 
 
 @router.post("/refresh")
-def refresh(request: Request, refresh_cookie: str | None = Cookie(None, alias=REFRESH_COOKIE),
-            x_requested_with: str | None = Header(None), body: dict | None = Body(None),
+def refresh(request: Request, x_requested_with: str | None = Header(None), body: dict | None = Body(None),
             db: Session = Depends(get_db)):
+    """Rotate the calling application's refresh cookie. A refresh token only works for the application it was
+    issued to (independent sessions per web app)."""
+    app = app_of(request)
+    cookie_name = APP_COOKIES[app]
+    refresh_cookie = request.cookies.get(cookie_name)
     raw = refresh_cookie or (body or {}).get("refresh_token")
     if refresh_cookie:
         _require_csrf_header(x_requested_with)
@@ -219,6 +239,8 @@ def refresh(request: Request, refresh_cookie: str | None = Cookie(None, alias=RE
         raise HTTPException(401, "no refresh token")
     try:
         st = request.app.state.settings
+        if audience_of(db, raw) not in (None, app):
+            raise RefreshError("refresh token issued to another application")
         user, new_raw, new_rt = rotate_refresh_token(db, raw, st.refresh_token_hours, st.remember_me_days * 24,
                                                      client_ip=request.client.host if request.client else None)
         if user.tenant_id is not None:
@@ -230,23 +252,24 @@ def refresh(request: Request, refresh_cookie: str | None = Cookie(None, alias=RE
             _audit(db, f"user:{e.user_id}", None, "refresh_token_reuse_detected", str(e.user_id))
         db.commit()
         resp = JSONResponse({"detail": "invalid refresh token"}, status_code=401)
-        resp.delete_cookie(REFRESH_COOKIE, path=REFRESH_COOKIE_PATH)
+        resp.delete_cookie(cookie_name, path=REFRESH_COOKIE_PATH)
         return resp
-    return _session_response(request, db, user, raw_refresh=new_raw, rt=new_rt)
+    return _session_response(request, db, user, raw_refresh=new_raw, rt=new_rt, app=app)
 
 
 @router.post("/logout")
-def logout(p: Principal = Depends(require_user), refresh_cookie: str | None = Cookie(None, alias=REFRESH_COOKIE),
-           db: Session = Depends(get_db)):
+def logout(request: Request, p: Principal = Depends(require_user), db: Session = Depends(get_db)):
+    app = app_of(request)
     revoke_access_token(db, p.jti, p.user_id, p.token_exp, "logout")
+    refresh_cookie = request.cookies.get(APP_COOKIES[app])
     if refresh_cookie:
         fam = family_of(db, refresh_cookie)
         if fam:
             revoke_family(db, fam, "logout")
-    _audit(db, p.username, p.tenant_id, "logout")
+    _audit(db, p.username, p.tenant_id, "logout", app=app)
     db.commit()
     resp = JSONResponse({"ok": True})
-    resp.delete_cookie(REFRESH_COOKIE, path=REFRESH_COOKIE_PATH)
+    resp.delete_cookie(APP_COOKIES[app], path=REFRESH_COOKIE_PATH)
     return resp
 
 
@@ -464,4 +487,4 @@ def accept_invitation(req: InvitationAccept, request: Request, db: Session = Dep
     _audit(db, username, inv.tenant_id, "invitation_accepted", inv.public_id, role=inv.role, invited_by=inv.created_by)
     _audit(db, username, inv.tenant_id, "user_created", username, role=inv.role, via="invitation")
     _audit(db, username, inv.tenant_id, "login", via="invitation")
-    return _session_response(request, db, user)
+    return _session_response(request, db, user, app=login_app(request))

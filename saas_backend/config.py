@@ -103,7 +103,11 @@ class Settings:
     smtp_password: str | None = None
     smtp_from: str = "nexora-alerts@localhost"
     smtp_starttls: bool = True
-    public_url: str = "http://localhost:5173"  # base for links in notifications
+    public_url: str = "http://localhost:5175"  # base for account links (invitations, reset, verify): onboard site
+    # the three web applications (one identity, separate sessions); used for the handoff redirect allow-list
+    app_url: str = "http://localhost:5173"          # SaaS Orchestrator
+    collector_app_url: str = "http://localhost:5174"  # NEXORA Collector
+    onboard_url: str = "http://localhost:5175"      # unified onboarding / sign-in
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -157,7 +161,10 @@ class Settings:
             smtp_password=e.get("SAAS_SMTP_PASSWORD") or None,
             smtp_from=e.get("SAAS_SMTP_FROM", "nexora-alerts@localhost"),
             smtp_starttls=e.get("SAAS_SMTP_STARTTLS", "true").lower() != "false",
-            public_url=e.get("SAAS_PUBLIC_URL", "http://localhost:5173"),
+            public_url=e.get("SAAS_PUBLIC_URL", e.get("SAAS_ONBOARD_URL", "http://localhost:5175")),
+            app_url=e.get("SAAS_APP_URL", "http://localhost:5173"),
+            collector_app_url=e.get("SAAS_COLLECTOR_APP_URL", "http://localhost:5174"),
+            onboard_url=e.get("SAAS_ONBOARD_URL", "http://localhost:5175"),
         )
 
 

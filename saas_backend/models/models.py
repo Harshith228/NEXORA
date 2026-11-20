@@ -378,6 +378,7 @@ class RefreshToken(Base):
     replaced_by: Mapped[str | None] = mapped_column(String(36))
     # revision 0006: "remember me" + absolute session lifetime + session metadata shown to the account owner
     persistent: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    audience: Mapped[str] = mapped_column(String(20), default="app", server_default="app")   # app|collector|onboard (0010)
     absolute_expires_at: Mapped[datetime | None] = mapped_column(DateTime)   # cap that rotation never extends
     session_started_at: Mapped[datetime | None] = mapped_column(DateTime)
     user_agent: Mapped[str | None] = mapped_column(String(160))
@@ -432,6 +433,20 @@ class Invitation(Base):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime)
     revoked_by: Mapped[str | None] = mapped_column(String(80))
     __table_args__ = (Index("ix_invitations_tenant_email", "tenant_id", "email"),)
+
+
+class AuthCode(Base):
+    """Single-use, 60 s authorization code for the onboard -> application handoff (PKCE S256; hash stored)."""
+    __tablename__ = "auth_codes"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    app: Mapped[str] = mapped_column(String(20))
+    redirect_uri: Mapped[str] = mapped_column(String(300))
+    code_challenge: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime)
 
 
 # ---------------------------------------------------------------- self-registration (revision 0007)

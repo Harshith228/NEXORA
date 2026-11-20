@@ -22,7 +22,7 @@ if str(ROOT) not in sys.path:
 from fastapi import FastAPI  # noqa: E402
 from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 
-from saas_backend.api import (access_routes, admin_routes, aiops_routes, alert_routes, auth_routes, collector_routes,  # noqa: E402
+from saas_backend.api import (access_routes, admin_routes, identity_routes, aiops_routes, alert_routes, auth_routes, collector_routes,  # noqa: E402
                               dashboard_routes, fleet_analytics_routes, insights_routes, notification_routes,
                               privacy_routes)
 from saas_backend.services.alerting import run_alert_engine, seed_default_rules  # noqa: E402
@@ -133,7 +133,8 @@ def create_app(settings: Settings) -> FastAPI:
                        allow_headers=["*"], allow_credentials=True)
     for r in (auth_routes.router, admin_routes.router, collector_routes.router, dashboard_routes.router,
               aiops_routes.router, privacy_routes.router, insights_routes.router, fleet_analytics_routes.router,
-              alert_routes.router, notification_routes.router, access_routes.public, access_routes.me, access_routes.admin):
+              alert_routes.router, notification_routes.router, access_routes.public, access_routes.me, access_routes.admin,
+              identity_routes.router, identity_routes.collector_app):
         app.include_router(r)
 
     @app.get("/api/v1/status")
