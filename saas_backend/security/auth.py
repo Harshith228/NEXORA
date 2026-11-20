@@ -14,7 +14,7 @@ import json
 import os
 import secrets
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import jwt
 from fastapi import Depends, Header, HTTPException, Request
@@ -23,6 +23,8 @@ from sqlalchemy.orm import Session
 
 from saas_backend.database.db import utcnow
 from saas_backend.models.models import AuditLog, Collector, IngestAudit, Tenant, User
+from saas_backend.security.rbac import PLATFORM_OPERATOR, TENANT_ROLES, has_permission, permissions_for
+from saas_backend.security.sessions import decode_access_token, is_revoked, issue_access_token
 
 JWT_ALG = "HS256"
 
@@ -35,7 +37,13 @@ def new_collector_token() -> str:
     return "col_" + secrets.token_urlsafe(32)
 
 
-def hash_password(pw: str, salt: bytes | None = None, iterations: int = 200_000) -> str:
+# PBKDF2-HMAC-SHA256 (stdlib, constant-time compare). 600 000 iterations follows current OWASP guidance; hashes
+# carry their own iteration count, so older hashes still verify and are upgraded transparently at the next login.
+PBKDF2_ITERATIONS = max(100_000, int(os.environ.get("SAAS_PBKDF2_ITERATIONS", "600000")))
+
+
+def hash_password(pw: str, salt: bytes | None = None, iterations: int | None = None) -> str:
+    iterations = iterations or PBKDF2_ITERATIONS
     salt = salt or os.urandom(16)
     dk = hashlib.pbkdf2_hmac("sha256", pw.encode(), salt, iterations)
     return f"pbkdf2${iterations}${salt.hex()}${dk.hex()}"
@@ -50,11 +58,17 @@ def verify_password(pw: str, stored: str) -> bool:
     return hmac.compare_digest(dk.hex(), h)
 
 
-def issue_jwt(user: User, secret: str, hours: int = 12) -> str:
-    now = utcnow()
-    return jwt.encode({"sub": user.username, "role": user.role, "tenant_id": user.tenant_id,
-                       "iat": int(now.timestamp()), "exp": int((now + timedelta(hours=hours)).timestamp())},
-                      secret, algorithm=JWT_ALG)
+def needs_rehash(stored: str) -> bool:
+    try:
+        scheme, it, _, _ = stored.split("$")
+        return scheme != "pbkdf2" or int(it) < PBKDF2_ITERATIONS
+    except ValueError:
+        return True
+
+
+def issue_jwt(user: User, secret: str, minutes: float = 15) -> str:
+    """Backwards-compatible helper: a short-lived access token (see security/sessions.py)."""
+    return issue_access_token(user, secret, minutes)[0]
 
 
 # ----------------------------------------------------------------------- dependencies
@@ -76,11 +90,18 @@ def require_collector(request: Request, authorization: str | None = Header(None)
                       db: Session = Depends(get_db)) -> Collector:
     token = _bearer(authorization)
     col = db.scalar(select(Collector).where(Collector.token_hash == hash_token(token))) if token else None
-    if col is None:
+    if col is None or col.revoked_at is not None:
         db.add(IngestAudit(endpoint=request.url.path, outcome="auth_failed",
-                           detail="missing or invalid collector token"))
+                           tenant_id=col.tenant_id if col else None, collector_id=col.id if col else None,
+                           detail="revoked collector credential" if col else "missing or invalid collector token"))
         db.commit()
         raise HTTPException(401, "invalid collector credentials")
+    tenant = db.get(Tenant, col.tenant_id)
+    if tenant is None or tenant.status != "active":
+        db.add(IngestAudit(endpoint=request.url.path, outcome="tenant_suspended", tenant_id=col.tenant_id,
+                           collector_id=col.id, detail="tenant is not active"))
+        db.commit()
+        raise HTTPException(403, "tenant suspended")       # collector keeps buffering locally and retries
     return col
 
 
@@ -89,17 +110,38 @@ class Principal:
     username: str
     role: str
     tenant_id: str | None
+    user_id: int | None = None
+    jti: str | None = None
+    token_exp: datetime | None = None
+
+    @property
+    def permissions(self) -> list[str]:
+        return permissions_for(self.role)
 
 
-def require_user(request: Request, authorization: str | None = Header(None)) -> Principal:
+def require_user(request: Request, authorization: str | None = Header(None),
+                 db: Session = Depends(get_db)) -> Principal:
+    """Authenticate the access token, then load identity, role and tenant from the DATABASE (never from claims).
+    Rejects: bad/expired signature, revoked jti (logout), stale token_version (deactivation, role/password
+    change, logout-all), inactive users and users of suspended tenants."""
     token = _bearer(authorization)
     if not token:
         raise HTTPException(401, "missing bearer token")
     try:
-        claims = jwt.decode(token, request.app.state.settings.jwt_secret, algorithms=[JWT_ALG])
-    except jwt.PyJWTError:
+        claims = decode_access_token(token, request.app.state.settings.jwt_secret)
+        user_id = int(claims["sub"])
+    except (jwt.PyJWTError, ValueError, KeyError):
         raise HTTPException(401, "invalid or expired token")
-    return Principal(claims["sub"], claims["role"], claims.get("tenant_id"))
+    user = db.get(User, user_id)
+    if (user is None or not user.is_active or claims["ver"] != user.token_version
+            or is_revoked(db, claims["jti"])):
+        raise HTTPException(401, "invalid or expired token")
+    if user.tenant_id is not None:
+        tenant = db.get(Tenant, user.tenant_id)
+        if tenant is None or tenant.status != "active":
+            raise HTTPException(403, "tenant suspended")
+    exp = datetime.fromtimestamp(claims["exp"], tz=timezone.utc).replace(tzinfo=None)
+    return Principal(user.username, user.role, user.tenant_id, user.id, claims["jti"], exp)
 
 
 @dataclass
@@ -110,19 +152,45 @@ class TenantContext:
 
 def tenant_context(principal: Principal = Depends(require_user), db: Session = Depends(get_db),
                    x_tenant_id: str | None = Header(None)) -> TenantContext:
-    if principal.role == "tenant_admin":
+    """Resolve the tenant scope server-side. Tenant-bound roles are pinned to their own tenant (a different
+    X-Tenant-Id is rejected and audited); platform operators may select an existing tenant."""
+    if principal.role in TENANT_ROLES:
         if x_tenant_id and x_tenant_id != principal.tenant_id:
             db.add(AuditLog(actor=principal.username, tenant_id=principal.tenant_id, action="cross_tenant_denied",
                             target=x_tenant_id, detail=json.dumps({"via": "X-Tenant-Id header"})))
             db.commit()
             raise HTTPException(403, "tenant access denied")
         return TenantContext(principal.tenant_id, principal)
-    if principal.role == "platform_operator":
+    if principal.role == PLATFORM_OPERATOR:
         tid = x_tenant_id or db.scalar(select(Tenant.id).order_by(Tenant.id))
         if not tid or db.get(Tenant, tid) is None:
             raise HTTPException(404, "unknown tenant")
         return TenantContext(tid, principal)
     raise HTTPException(403, "role not permitted")
+
+
+def require_permission(permission: str):
+    """Dependency factory: tenant-scoped context + RBAC check (denials are audited)."""
+    def dep(ctx: TenantContext = Depends(tenant_context), db: Session = Depends(get_db)) -> TenantContext:
+        if not has_permission(ctx.principal.role, permission):
+            db.add(AuditLog(actor=ctx.principal.username, tenant_id=ctx.tenant_id, action="permission_denied",
+                            target=permission, detail=json.dumps({"role": ctx.principal.role})))
+            db.commit()
+            raise HTTPException(403, f"permission '{permission}' required")
+        return ctx
+    return dep
+
+
+def require_global_permission(permission: str):
+    """For platform-level endpoints that are not scoped to one tenant (e.g. tenant management)."""
+    def dep(principal: Principal = Depends(require_user), db: Session = Depends(get_db)) -> Principal:
+        if not has_permission(principal.role, permission):
+            db.add(AuditLog(actor=principal.username, tenant_id=principal.tenant_id, action="permission_denied",
+                            target=permission, detail=json.dumps({"role": principal.role})))
+            db.commit()
+            raise HTTPException(403, f"permission '{permission}' required")
+        return principal
+    return dep
 
 
 def audit(db: Session, ctx: TenantContext | None, action: str, target: str | None = None, detail: dict | None = None,

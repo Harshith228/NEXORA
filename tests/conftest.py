@@ -8,8 +8,12 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import os
+
 import pytest
 
+# tests hash many synthetic passwords: keep the work factor at the old level (production default is 600 000)
+os.environ.setdefault("SAAS_PBKDF2_ITERATIONS", "200000")
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
@@ -28,13 +32,13 @@ PASSWORD = "Test#Pass-SYNTHETIC"
 def settings(tmp_path) -> Settings:
     return Settings(db_path=tmp_path / "saas.db", jwt_secret="test-secret-SYNTHETIC-0123456789abcdef",
                     enrollment_tokens=ENROLL, demo_password=PASSWORD, run_background=False,
-                    heartbeat_timeout_s=30, stale_after_s=15)
+                    heartbeat_timeout_s=30, stale_after_s=15, demo_mode=True)
 
 
 @pytest.fixture
 def client(settings):
     app = create_app(settings)
-    with TestClient(app) as c:
+    with TestClient(app, base_url="https://testserver") as c:     # https: the refresh cookie is Secure
         yield c
 
 

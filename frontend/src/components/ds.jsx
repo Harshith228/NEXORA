@@ -15,10 +15,12 @@ export const stagger = { animate: { transition: { staggerChildren: 0.04 } } }
 export const item = { initial: { opacity: 0, y: 6 }, animate: { opacity: 1, y: 0, transition: { duration: 0.2 } } }
 
 // ------------------------------------------------------------------ time range (global)
+// Global chart window. Short windows show every point; longer ones are bucketed / served from the rollups.
 export const RANGES = [
-  { label: '5m', minutes: 5 }, { label: '15m', minutes: 15 }, { label: '30m', minutes: 30 },
-  { label: '1h', minutes: 60 }, { label: '2h', minutes: 120 },
+  { label: '15m', minutes: 15 }, { label: '1h', minutes: 60 }, { label: '6h', minutes: 360 },
+  { label: '24h', minutes: 1440 }, { label: '7d', minutes: 10080 }, { label: '30d', minutes: 43200 },
 ]
+export const fmtWindow = (min) => (min < 60 ? `${min} min` : min < 1440 ? `${+(min / 60).toFixed(1)} h` : `${+(min / 1440).toFixed(1)} d`)
 export const TimeRangeContext = createContext({ minutes: 15, setMinutes: () => {} })
 export const useTimeRange = () => useContext(TimeRangeContext)
 
@@ -106,6 +108,9 @@ const CRUMB = {
   '': 'Command Center', infrastructure: 'Infrastructure', network: 'Network', security: 'Security Centre',
   aiops: 'AIOps Intelligence', incidents: 'Incidents', collectors: 'Collector Fleet', privacy: 'Privacy & Egress',
   tenants: 'Tenants & Isolation', performance: 'Platform Performance', settings: 'Settings & Audit',
+  'fleet-analytics': 'Fleet Analytics', alerts: 'Alerts', rules: 'Alert Rules', notifications: 'Notifications',
+  admin: 'Administration', account: 'Account & Security', 'access-requests': 'Access Requests', organizations: 'Organizations', users: 'Users & Access', devices: 'Devices & Enrollment',
+  preferences: 'Preferences', deliveries: 'Delivery History',
 }
 export function Breadcrumbs() {
   const { pathname } = useLocation()

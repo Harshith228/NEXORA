@@ -103,3 +103,33 @@ class LocalDB:
             self.conn.execute("DELETE FROM egress_audit WHERE kind='heartbeat' AND id NOT IN "
                               "(SELECT id FROM egress_audit WHERE kind='heartbeat' ORDER BY id DESC LIMIT ?)",
                               (HEARTBEAT_AUDIT_KEEP,))
+
+    # ------------------------------------------------------------- lifecycle retention
+    def prune_lifecycle(self, outbox_delivered_hours: float, egress_audit_days: float, now_iso_fn,
+                        batch: int = 5000) -> dict:
+        """Age-based retention for approved-metadata records.
+
+        * outbox: only `delivered` rows older than the policy (pending / retrying / failed are never removed)
+        * egress_audit (event rows): only with an explicit policy, and never a record whose event is still
+          waiting in the outbox (queued / retrying) — the proof must outlive the transmission.
+        Timestamps are canonical ISO-8601 'YYYY-MM-DDTHH:MM:SS.mmmZ' strings, so string comparison is ordered.
+        """
+        from datetime import datetime, timedelta, timezone
+        out = {"outbox_deleted": 0, "egress_audit_deleted": 0}
+        now = datetime.now(timezone.utc)
+        with self.lock:
+            if outbox_delivered_hours > 0:
+                cutoff = now_iso_fn(now - timedelta(hours=outbox_delivered_hours))
+                cur = self.conn.execute(
+                    "DELETE FROM outbox WHERE event_id IN (SELECT event_id FROM outbox WHERE status='delivered' "
+                    "AND delivered_at IS NOT NULL AND delivered_at < ? LIMIT ?)", (cutoff, batch))
+                out["outbox_deleted"] = cur.rowcount
+            if egress_audit_days > 0:
+                cutoff = now_iso_fn(now - timedelta(days=egress_audit_days))
+                cur = self.conn.execute(
+                    "DELETE FROM egress_audit WHERE id IN (SELECT a.id FROM egress_audit a WHERE a.kind='event' "
+                    "AND a.created_at < ? AND a.status NOT IN ('queued','retrying','sending') "
+                    "AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.event_id = a.event_id "
+                    "AND o.status IN ('pending','retrying')) LIMIT ?)", (cutoff, batch))
+                out["egress_audit_deleted"] = cur.rowcount
+        return out

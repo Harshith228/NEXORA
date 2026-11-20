@@ -7,7 +7,7 @@ import ChartCard from '../components/ChartCard'
 import DataTable from '../components/DataTable'
 import {
   EmptyState, ErrorState, LoadingSkeleton, MetricCard, PageHeader, RefreshButton, Reveal, StatusIndicator,
-  TimeRangeSelector, useTimeRange,
+  TimeRangeSelector, useTimeRange, fmtWindow,
 } from '../components/ds'
 import { AnomalyCard, IncidentCard } from '../components/domain'
 import { HealthBadge, ago, fmtVal } from '../components/ui'
@@ -49,7 +49,7 @@ export default function Network() {
             <MetricCard label="Average latency (now)" value={kpi.avgLatency} decimals={0} suffix=" ms" Icon={Gauge}
               tone={kpi.avgLatency != null && th.latency_ms && kpi.avgLatency >= th.latency_ms[0] ? 'warn' : undefined}
               hint={th.latency_ms ? `Excellent below ${th.latency_ms[0]} ms` : undefined} />
-            <MetricCard label={`Max packet loss (${minutes}m)`} value={kpi.maxLoss} decimals={2} suffix="%" Icon={Activity}
+            <MetricCard label={`Max packet loss (${fmtWindow(d.data?.minutes ?? minutes)})`} value={kpi.maxLoss} decimals={2} suffix="%" Icon={Activity}
               tone={kpi.maxLoss != null && th.packet_loss_pct && kpi.maxLoss >= th.packet_loss_pct[1] ? 'crit' : undefined}
               hint={th.packet_loss_pct ? `Excellent below ${th.packet_loss_pct[0]}%` : undefined} />
             <MetricCard label="Network incidents active" value={kpi.activeIncidents} Icon={Siren} to="/incidents"
@@ -58,7 +58,7 @@ export default function Network() {
 
           <section className="card p-4">
             <h2 className="text-sm font-semibold">Connectivity by source</h2>
-            <p className="mb-3 mt-0.5 text-xs text-muted">Statistics over the last {minutes} min. Click a row for the source detail.</p>
+            <p className="mb-3 mt-0.5 text-xs text-muted">Statistics over the last {fmtWindow(d.data?.minutes ?? minutes)}{d.data && d.data.minutes < d.data.requested_minutes ? ` (this table covers at most ${fmtWindow(d.data.max_minutes)}; use the charts below for longer history)` : ''}. Click a row for the source detail.</p>
             <DataTable rows={data.sources} rowKey={(s) => s.source_id} onRowClick={(s) => nav(`/infrastructure/${s.source_id}`)}
               empty="No sources reporting"
               columns={[

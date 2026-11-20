@@ -3,9 +3,10 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { AnimatePresence, MotionConfig, motion } from 'framer-motion'
 import {
   Activity, Bell, Brain, Building2, ChevronDown, ChevronsLeft, ChevronsRight, Gauge, Globe2, LogOut, Menu, Network,
-  Radar, Search, Server, Settings, ShieldAlert, ShieldCheck, Siren, Terminal, X, Cpu,
+  Radar, Search, Server, Settings, ShieldAlert, ShieldCheck, Siren, Terminal, X, Cpu, BellRing, SlidersHorizontal,
+  Mail, History, Building, UserCog, KeyRound, UserPlus,
 } from 'lucide-react'
-import { api, LOCAL_COLLECTORS, LOCAL_CONSOLE_URL, session } from '../services/api'
+import { api, LOCAL_COLLECTORS, LOCAL_CONSOLE_URL, logout, session } from '../services/api'
 import { usePoll } from '../hooks/usePoll'
 import { HealthBadge, ThemeToggle, SeverityBadge, fmtTime } from '../components/ui'
 import { Modal, StatusIndicator, TimeRangeContext } from '../components/ds'
@@ -22,16 +23,34 @@ export const NAV = [
     { to: '/aiops', label: 'AIOps Intelligence', Icon: Brain },
     { to: '/incidents', label: 'Incidents', Icon: Siren },
   ] },
+  { group: 'Alerting', items: [
+    { to: '/alerts', label: 'Alerts', Icon: BellRing, end: true },
+    { to: '/alerts/rules', label: 'Alert Rules', Icon: SlidersHorizontal },
+    { to: '/notifications/preferences', label: 'Notifications', Icon: Mail },
+    { to: '/notifications/deliveries', label: 'Delivery History', Icon: History },
+  ] },
   { group: 'Fleet & Trust', items: [
     { to: '/collectors', label: 'Collector Fleet', Icon: Server },
     { to: '/privacy', label: 'Privacy & Egress', Icon: ShieldCheck },
     { to: '/tenants', label: 'Tenants & Isolation', Icon: Building2 },
   ] },
+  { group: 'Administration', items: [
+    { to: '/admin/organizations', label: 'Organizations', Icon: Building, operatorOnly: true },
+    { to: '/admin/users', label: 'Users & Access', Icon: UserCog, perm: 'users:manage' },
+    { to: '/admin/access-requests', label: 'Access Requests', Icon: UserPlus, perm: 'access_requests:review' },
+    { to: '/admin/devices', label: 'Devices & Enrollment', Icon: KeyRound, perm: 'collectors:manage' },
+  ] },
   { group: 'Platform', items: [
+    { to: '/fleet-analytics', label: 'Fleet Analytics', Icon: Globe2, operatorOnly: true },
     { to: '/performance', label: 'Performance', Icon: Activity },
     { to: '/settings', label: 'Settings & Audit', Icon: Settings },
   ] },
 ]
+
+// Navigation is filtered for convenience only — the backend authorises every request independently.
+export const navFor = (role, perms = session.user?.permissions || []) => NAV
+  .map((g) => ({ ...g, items: g.items.filter((i) => (!i.operatorOnly || role === 'platform_operator') && (!i.perm || perms.includes(i.perm))) }))
+  .filter((g) => g.items.length)
 
 function NavItem({ item, collapsed, onNavigate, badge }) {
   const { to, label, Icon, end } = item
@@ -53,6 +72,9 @@ function NavItem({ item, collapsed, onNavigate, badge }) {
 
 function Sidebar({ collapsed, setCollapsed, mobile, onClose, tenantId, incidents }) {
   const [closed, setClosed] = useState({})
+  const canReview = (session.user?.permissions || []).includes('access_requests:review')
+  const reqSummary = usePoll((signal) => (canReview ? api('/admin/access-requests/summary', { signal, expect: 'object' }) : Promise.resolve(null)), 20000, [tenantId])
+  const pendingRequests = reqSummary.data?.awaiting_review || 0
   const localIds = LOCAL_COLLECTORS[tenantId] || []
   return (
     <aside className={`flex h-full flex-col border-r border-line bg-sidebar ${mobile ? 'w-72' : collapsed ? 'w-16' : 'w-64'} transition-[width] duration-200`} aria-label="Primary navigation">
@@ -63,7 +85,7 @@ function Sidebar({ collapsed, setCollapsed, mobile, onClose, tenantId, incidents
         {mobile && <button className="btn ml-auto" onClick={onClose} aria-label="Close navigation"><X size={14} /></button>}
       </div>
       <nav className="flex-1 overflow-y-auto overflow-x-visible p-2">
-        {NAV.map((g) => {
+        {navFor(session.user?.role).map((g) => {
           const isClosed = closed[g.group] && !collapsed
           return (
             <div key={g.group} className="mb-2">
@@ -77,7 +99,7 @@ function Sidebar({ collapsed, setCollapsed, mobile, onClose, tenantId, incidents
                 {!isClosed && (
                   <motion.div initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }} transition={{ duration: 0.18 }} className="overflow-visible">
                     {g.items.map((it) => <NavItem key={it.to} item={it} collapsed={collapsed && !mobile} onNavigate={mobile ? onClose : undefined}
-                      badge={it.to === '/incidents' ? incidents : 0} />)}
+                      badge={it.to === '/incidents' ? incidents : it.to === '/admin/access-requests' ? pendingRequests : 0} />)}
                   </motion.div>
                 )}
               </AnimatePresence>
@@ -115,7 +137,7 @@ function CommandPalette({ open, onClose }) {
     const t = setTimeout(() => api(`/search?q=${encodeURIComponent(q)}`, { signal: ctrl.signal }).then(setRes).catch(() => {}), 200)
     return () => { clearTimeout(t); ctrl.abort() }
   }, [q])
-  const pages = NAV.flatMap((g) => g.items).filter((p) => q && p.label.toLowerCase().includes(q.toLowerCase()))
+  const pages = navFor(session.user?.role).flatMap((g) => g.items).filter((p) => q && p.label.toLowerCase().includes(q.toLowerCase()))
   const go = (to) => { onClose(); nav(to) }
   const Row = ({ onClick, children }) => <button onClick={onClick} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-panel-2 focus:bg-panel-2">{children}</button>
   return (
@@ -167,9 +189,10 @@ function TopNavigation({ ov, tenant, setTenant, tenants, onMenu, onSearch }) {
   const k = ov?.kpis
   const age = ov?.freshness?.age_s
   const fresh = age != null && age < 15
-  const events = usePoll((signal) => api('/events/recent?limit=8', { signal, expect: 'array' }), 10000, [tenant])
+  const feed = usePoll((signal) => api('/notifications?limit=8', { signal, expect: 'object' }), 5000, [tenant])
+  async function markRead() { try { await api('/notifications/read', { method: 'POST' }); feed.refresh() } catch { /* shown on next poll */ } }
   return (
-    <header className="flex h-14 items-center gap-3 border-b border-line bg-sidebar/80 px-3 backdrop-blur sm:px-5">
+    <header className="relative z-30 flex h-14 items-center gap-3 border-b border-line bg-sidebar/80 px-3 backdrop-blur sm:px-5">
       <button className="btn lg:hidden" onClick={onMenu} aria-label="Open navigation"><Menu size={16} /></button>
       {user?.role === 'platform_operator' ? (
         <label className="flex items-center gap-2 text-sm"><span className="sr-only">Tenant</span>
@@ -189,39 +212,53 @@ function TopNavigation({ ov, tenant, setTenant, tenants, onMenu, onSearch }) {
         <StatusIndicator state={fresh ? 'ok' : 'warn'} label={`Telemetry ${age != null ? `${age.toFixed(0)}s old` : 'n/a'}`} pulse={fresh} />
       </span>
       <span className="hidden text-xs text-muted xl:inline">{k ? `${k.collectors_online}/${k.collectors_total} collectors` : ''}</span>
-      <Menu_ label="Notifications" icon={<Bell size={17} />} badge={k?.active_incidents}>
-        <div className="label px-2 py-1">Active incidents</div>
-        {!ov?.incidents?.length ? <p className="px-2 py-1 text-sm text-muted">None.</p> : ov.incidents.slice(0, 4).map((i) => (
-          <button key={i.id} role="menuitem" onClick={() => nav(`/incidents?incident=${i.id}`)} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-panel-2">
-            <SeverityBadge severity={i.severity} /><span className="truncate">{i.title}</span>
-          </button>))}
-        <div className="label mt-2 px-2 py-1">Recent events</div>
-        {(events.data || []).slice(0, 5).map((e, idx) => (
-          <div key={idx} className="px-2 py-1 text-xs"><span className="mono text-muted">{fmtTime(e.at)}</span> {e.text}</div>))}
+      <Menu_ label={`Notifications${feed.data?.unread_count ? ` (${feed.data.unread_count} unread)` : ''}`} icon={<Bell size={17} />} badge={feed.data?.unread_count}>
+        <div className="flex items-center justify-between px-2 py-1">
+          <span className="label">Alerts</span>
+          {feed.data?.unread_count > 0 && <button className="text-xs text-accent hover:underline" onClick={(e) => { e.stopPropagation(); markRead() }}>Mark all read</button>}
+        </div>
+        {feed.error && <p className="px-2 py-1 text-xs text-crit">Notifications unavailable</p>}
+        {!feed.data ? <p className="px-2 py-1 text-xs text-muted">Loading…</p> : !feed.data.items.length ? <p className="px-2 py-1 text-sm text-muted">No alerts yet.</p> : feed.data.items.map((n) => (
+          <div key={n.id} role="menuitem" className={`rounded-md px-2 py-1.5 hover:bg-panel-2 ${n.unread ? 'bg-accent/5' : ''}`}>
+            <button className="flex w-full items-start gap-2 text-left" onClick={() => nav(n.alert_id ? `/alerts?alert=${n.alert_id}` : '/alerts')}>
+              {n.unread && <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-accent" aria-label="unread" />}
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-2"><SeverityBadge severity={n.severity} /><span className="truncate text-sm">{n.title}</span></span>
+                <span className="mt-0.5 block text-[11px] text-muted"><span className="mono">{fmtTime(n.created_at)}</span>{n.source_id ? ` · ${n.source_id}` : ''}{n.event !== 'fired' ? ` · ${n.event}` : ''}{n.status ? ` · ${n.status}` : ''}</span>
+              </span>
+            </button>
+            {n.incident_id && <button className="ml-4 mt-0.5 text-[11px] text-accent hover:underline" onClick={() => nav(`/incidents?incident=${n.incident_id}`)}>Open incident {n.incident_id}</button>}
+          </div>))}
+        <div className="mt-1 border-t border-line pt-1"><button role="menuitem" className="w-full rounded-md px-2 py-1.5 text-left text-xs text-muted hover:bg-panel-2" onClick={() => nav('/alerts')}>All alerts →</button></div>
       </Menu_>
       <Menu_ label="User menu" icon={<span className="flex h-7 w-7 items-center justify-center rounded-full bg-accent/20 text-xs font-bold text-accent">{(user?.display_name || '?').slice(0, 1)}</span>}>
-        <div className="px-2 py-1.5"><div className="text-sm font-medium">{user?.display_name}</div><div className="text-xs text-muted">{user?.username} · {user?.role}{user?.tenant_id ? ` · ${user.tenant_id}` : ''}</div></div>
+        <div className="px-2 py-1.5"><div className="text-sm font-medium">{user?.display_name}</div><div className="text-xs text-muted">{user?.email || user?.username} · {user?.role}{user?.tenant_id ? ` · ${user.tenant_id}` : ''}</div></div>
         <div className="my-1 border-t border-line" />
         <div className="flex items-center justify-between px-2 py-1 text-sm" onClick={(e) => e.stopPropagation()}>Theme <ThemeToggle /></div>
+        <button role="menuitem" className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-panel-2" onClick={() => nav('/account')}><UserCog size={14} />Account & security</button>
         <button role="menuitem" className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-panel-2" onClick={() => nav('/settings')}><Settings size={14} />Settings</button>
-        <button role="menuitem" className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm text-crit hover:bg-panel-2" onClick={() => { session.clear(); nav('/login') }}><LogOut size={14} />Sign out</button>
+        <button role="menuitem" className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm text-crit hover:bg-panel-2" onClick={async () => { await logout(); nav('/login') }}><LogOut size={14} />Sign out</button>
       </Menu_>
     </header>
   )
 }
 
-function AlertWatcher({ ov }) {
-  // toast when a NEW incident appears (alert arrival)
+function AlertWatcher({ tenant }) {
+  // toast when a NEW alert notification arrives (server-side in-app delivery), polled every 5 s
   const { push } = useToast()
   const seen = useRef(null)
+  const feed = usePoll((signal) => api('/notifications?limit=10', { signal, expect: 'object' }), 5000, [tenant])
   useEffect(() => {
-    if (!ov?.incidents) return
-    const ids = new Set(ov.incidents.map((i) => i.id))
+    const items = feed.data?.items
+    if (!items) return
+    const ids = new Set(items.map((i) => i.id))
     if (seen.current) {
-      for (const i of ov.incidents) if (!seen.current.has(i.id)) push({ title: `New incident ${i.id}`, message: i.title, tone: i.severity === 'critical' ? 'error' : 'warning' })
+      for (const n of items) {
+        if (!seen.current.has(n.id) && n.event === 'fired') push({ title: `Alert: ${n.title}`, message: n.source_id || n.incident_id || '', tone: n.severity === 'critical' ? 'error' : 'warning' })
+      }
     }
     seen.current = ids
-  }, [ov, push])
+  }, [feed.data, push])
   return null
 }
 
@@ -245,9 +282,16 @@ export default function AppShell() {
     return () => window.removeEventListener('keydown', h)
   }, [])
   useEffect(() => {
-    if (user?.role === 'platform_operator') {
-      api('/tenants').then((t) => { setTenants(t); if (!session.tenant && t.length) { session.setTenant(t[0].id); setTenant(t[0].id) } }).catch(() => {})
-    }
+    if (user?.role !== 'platform_operator') return undefined
+    const load = () => api('/tenants').then((t) => {
+      setTenants(t)
+      const current = session.tenant
+      if ((!current || !t.some((x) => x.id === current)) && t.length) { session.setTenant(t[0].id); setTenant(t[0].id) }
+      else if (current) setTenant(current)
+    }).catch(() => {})
+    load()
+    window.addEventListener('nexora:tenants-changed', load)       // fired by the Organizations page
+    return () => window.removeEventListener('nexora:tenants-changed', load)
   }, [user?.role])
 
   // Collection-to-dashboard latency: render time − event_time of newly seen data (posted for the Performance page).
@@ -274,7 +318,7 @@ export default function AppShell() {
     <MotionConfig reducedMotion="user">
       <ToastProvider>
         <TimeRangeContext.Provider value={timeCtx}>
-          <AlertWatcher ov={ov} />
+          <AlertWatcher tenant={tenant} />
           <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-2 focus:top-2 focus:z-[70] focus:rounded focus:bg-panel focus:p-2">Skip to content</a>
           <div className="flex h-full">
             <div className="hidden lg:block"><Sidebar collapsed={collapsed} setCollapsed={setCollapsed} tenantId={tenantId} incidents={ov?.kpis?.active_incidents} /></div>

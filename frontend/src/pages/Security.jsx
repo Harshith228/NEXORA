@@ -4,7 +4,7 @@ import { KeyRound, Lock, ShieldAlert, Siren, UserX } from 'lucide-react'
 import { api } from '../services/api'
 import { usePoll } from '../hooks/usePoll'
 import {
-  EmptyState, ErrorState, LoadingSkeleton, MetricCard, PageHeader, RefreshButton, Reveal, TimeRangeSelector, useTimeRange,
+  EmptyState, ErrorState, LoadingSkeleton, MetricCard, PageHeader, RefreshButton, Reveal, TimeRangeSelector, useTimeRange, fmtWindow,
 } from '../components/ds'
 import DataTable from '../components/DataTable'
 import ChartCard from '../components/ChartCard'
@@ -29,7 +29,7 @@ export default function Security() {
 
       <ErrorState error={ov.error && !d ? ov.error : null} onRetry={ov.refresh} />
       <Reveal className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <MetricCard label={`Failed logins (${minutes}m)`} value={d?.failed_logins_total} Icon={UserX} tone={d?.failed_logins_total > 20 ? 'warn' : undefined} hint="sum of per-window counts" />
+        <MetricCard label={`Failed logins (${fmtWindow(d?.minutes ?? minutes)})`} value={d?.failed_logins_total} Icon={UserX} tone={d?.failed_logins_total > 20 ? 'warn' : undefined} hint="sum of per-window counts" />
         <MetricCard label="Burst summaries" value={d?.burst_summaries} Icon={KeyRound} tone={d?.burst_summaries ? 'warn' : 'ok'} hint="≥ 6 failures in one 3 s window" />
         <MetricCard label="Active security incidents" value={d?.active_security_incidents} Icon={Siren} tone={d?.active_security_incidents ? 'crit' : 'ok'}
           pulse={d?.active_security_incidents > 0} to="/incidents" />
@@ -40,7 +40,7 @@ export default function Security() {
         <ChartCard metric="auth_failures" title="Failed login attempts per window" />
         <section className="card p-4" aria-label="Failed logins by source">
           <h3 className="text-sm font-semibold">By source</h3>
-          <p className="mb-2 text-xs text-muted">Last {minutes} min · pseudonymous source ids</p>
+          <p className="mb-2 text-xs text-muted">Last {fmtWindow(d?.minutes ?? minutes)}{d && d.minutes < d.requested_minutes ? ` (at most ${fmtWindow(d.max_minutes)} for this table)` : ''} · pseudonymous source ids</p>
           <DataTable rows={d?.by_source} loading={ov.loading} rowKey={(r) => r.source_id} dense empty="No auth data in range"
             initialSort={{ key: 'failed_logins', dir: 'desc' }}
             columns={[

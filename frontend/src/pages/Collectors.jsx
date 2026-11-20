@@ -5,6 +5,7 @@ import { Activity, AlertTriangle, CheckCircle2, ExternalLink, LayoutGrid, List, 
 import { api, LOCAL_CONSOLE_URL } from '../services/api'
 import { usePoll } from '../hooks/usePoll'
 import { CHART, useTheme } from '../services/theme'
+import { useEntryAnimation } from '../components/chartZoom'
 import {
   Drawer, EmptyState, ErrorState, KV, LoadingSkeleton, MetricCard, PageHeader, RefreshButton, Reveal, SearchInput,
   Segmented, Select, StatusIndicator, Tabs,
@@ -144,6 +145,7 @@ function HeartbeatTimeline({ id }) {
   const [minutes, setMinutes] = useState(30)
   const [theme] = useTheme()
   const c = CHART[theme] || CHART.dark
+  const hbAnim = useEntryAnimation(`${id}-${minutes}`)
   const hb = usePoll((signal) => api(`/collectors/${id}/heartbeats?minutes=${minutes}`, { signal, expect: 'object' }), 5000, [id, minutes])
   const data = hb.data?.heartbeats || []
   return (
@@ -166,8 +168,8 @@ function HeartbeatTimeline({ id }) {
                         tickFormatter={(t) => new Date(t).toISOString().slice(11, 16)} minTickGap={40} />
                       <YAxis tick={{ fill: c.axis, fontSize: 10 }} stroke={c.grid} width={44} allowDecimals={key !== 'queue_retrying'} />
                       <Tooltip contentStyle={{ background: c.tipBg, border: `1px solid ${c.tipBorder}`, borderRadius: 8, fontSize: 12 }}
-                        labelStyle={{ color: c.axis }} itemStyle={{ color: c.tipText }} labelFormatter={(t) => new Date(t).toISOString().slice(11, 19) + 'Z'} />
-                      <Line dataKey={key} name={label} stroke={c.series[i % c.series.length]} strokeWidth={2} dot={false} isAnimationActive={false} connectNulls />
+                        labelStyle={{ color: c.axis }} itemStyle={{ color: c.tipText }} labelFormatter={(t) => new Date(t).toISOString().slice(0, 19).replace('T', ' ') + 'Z'} />
+                      <Line dataKey={key} name={label} stroke={c.series[i % c.series.length]} strokeWidth={2} dot={false} isAnimationActive={hbAnim} animationDuration={600} connectNulls activeDot={{ r: 4 }} />
                     </LineChart>
                   </ResponsiveContainer>
                 </div>

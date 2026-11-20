@@ -5,6 +5,9 @@ import json
 from datetime import datetime
 
 from pydantic import ValidationError
+import logging
+
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -14,7 +17,10 @@ from saas_backend.models.models import Collector, IngestAudit, MetricPoint, Rece
 from saas_backend.services.health import evaluate_source, tenant_thresholds
 from shared.contract import EgressPayload, canonical_json, parse_iso, sha256_hex
 
+log = logging.getLogger("saas.ingest")
+
 MAX_BATCH = 500
+MAX_EVENT_BYTES = 8 * 1024
 NUMERIC_METRICS = ("cpu_pct", "mem_pct", "disk_pct", "net_mbps", "latency_ms", "packet_loss_pct",
                    "app_response_ms", "auth_failures")
 
@@ -27,26 +33,41 @@ def _naive(ts: str) -> datetime:
     return parse_iso(ts).replace(tzinfo=None)
 
 
-def ingest_batch(db: Session, collector: Collector, body: bytes, now: datetime, stale_after_s: float) -> dict:
+def ingest_batch(db: Session, collector: Collector, body: bytes, now: datetime, stale_after_s: float,
+                 max_event_bytes: int = MAX_EVENT_BYTES, process: bool = True) -> dict:
+    """Two-phase ingestion.
+
+    Phase 1 (durable acceptance): validate, de-duplicate and store every event with its SHA-256 evidence and the
+    ingest audit row, then COMMIT. Only events committed here are reported as "accepted" - nothing is
+    acknowledged before it is durable.
+    Phase 2 (analytics): metric points, health, anomaly detection and correlation run after the commit. A failure
+    here never loses or un-acknowledges an event: it stays `processed_at IS NULL` and the recovery job retries it.
+    """
     try:
         doc = json.loads(body)
     except ValueError:
         raise BadRequest("body is not valid JSON")
     if not isinstance(doc, dict) or set(doc.keys()) != {"events"} or not isinstance(doc["events"], list):
-        raise BadRequest("body must be exactly {\"events\": [...]}")
+        raise BadRequest('body must be exactly {"events": [...]}')
     if len(doc["events"]) > MAX_BATCH:
         raise BadRequest(f"batch larger than {MAX_BATCH}")
 
-    thresholds = tenant_thresholds(db, collector.tenant_id)
     results, counts = [], {"accepted": 0, "duplicate": 0, "rejected": 0}
-    touched_sources: dict[str, Source] = {}
+    accepted: list[EgressPayload] = []
     for raw in doc["events"]:
         eid = raw.get("event_id") if isinstance(raw, dict) else None
         if not isinstance(raw, dict):
             results.append({"event_id": None, "status": "rejected", "reason": "event is not an object"})
             counts["rejected"] += 1
             continue
-        sha = sha256_hex(canonical_json(raw))          # hash of exactly what was received
+        canonical = canonical_json(raw)
+        size = len(canonical.encode())
+        if size > max_event_bytes:
+            results.append({"event_id": eid if isinstance(eid, str) else None, "status": "rejected",
+                            "reason": f"size: event is {size} bytes (limit {max_event_bytes})"})
+            counts["rejected"] += 1
+            continue
+        sha = sha256_hex(canonical)          # hash of exactly what was received
         try:
             p = EgressPayload.model_validate(raw)
         except ValidationError as e:
@@ -69,27 +90,99 @@ def ingest_batch(db: Session, collector: Collector, body: bytes, now: datetime, 
                                      source_id=p.source_id, category=p.category, event_time=_naive(p.event_time),
                                      window_start=_naive(p.window_start), received_at=now,
                                      health_state=p.health_state, severity=p.severity, context_code=p.context_code,
-                                     payload_json=canonical_json(raw), payload_sha256=sha))
+                                     payload_json=canonical, payload_sha256=sha, processed_at=None,
+                                     processing_attempts=0))
         except IntegrityError:
             results.append({"event_id": eid, "status": "duplicate"})
             counts["duplicate"] += 1
             continue
-        src = _process(db, p, now, thresholds)
-        if src is not None:
-            touched_sources[src.source_id] = src
+        accepted.append(p)
         results.append({"event_id": eid, "status": "accepted", "sha256": sha})
         counts["accepted"] += 1
 
-    for src in touched_sources.values():
-        evaluate_source(db, src, collector, thresholds, now, stale_after_s)
     outcome = "ok" if counts["rejected"] == 0 else ("rejected" if counts["accepted"] == 0 else "partial")
     db.add(IngestAudit(tenant_id=collector.tenant_id, collector_id=collector.id, endpoint="/api/v1/ingest",
                        outcome=outcome, accepted=counts["accepted"], duplicates=counts["duplicate"],
                        rejected=counts["rejected"], request_bytes=len(body),
                        detail=json.dumps([r for r in results if r["status"] == "rejected"][:20])))
-    db.commit()
+    db.commit()                                   # ---- durable acceptance point ----
+
+    processing = {"processed": 0, "failed": 0}
+    if process and accepted:
+        processing = process_events(db, collector.tenant_id, accepted, now, stale_after_s)
     return {"accepted": counts["accepted"], "duplicates": counts["duplicate"], "rejected": counts["rejected"],
-            "results": results}
+            "results": results, "processing": processing}
+
+
+def _mark_done(db: Session, tenant_id: str, payloads: list[EgressPayload], now: datetime) -> None:
+    ids = [p.event_id for p in payloads]
+    db.query(ReceivedEvent).filter(ReceivedEvent.tenant_id == tenant_id, ReceivedEvent.event_id.in_(ids)) \
+        .update({ReceivedEvent.processed_at: now, ReceivedEvent.processing_error: None,
+                 ReceivedEvent.processing_attempts: ReceivedEvent.processing_attempts + 1},
+                synchronize_session=False)
+
+
+def _analyse(db: Session, tenant_id: str, payloads: list[EgressPayload], now: datetime, stale_after_s: float) -> None:
+    thresholds = tenant_thresholds(db, tenant_id)
+    touched: dict[str, Source] = {}
+    for p in sorted(payloads, key=lambda x: x.event_time):        # analyse in event-time order
+        src = _process(db, p, now, thresholds)
+        if src is not None:
+            touched[src.source_id] = src
+    collectors: dict = {}
+    for src in touched.values():
+        col = collectors.setdefault(src.collector_id, db.get(Collector, src.collector_id))
+        evaluate_source(db, src, col, thresholds, now, stale_after_s)
+    _mark_done(db, tenant_id, payloads, now)
+
+
+def process_events(db: Session, tenant_id: str, payloads: list[EgressPayload], now: datetime,
+                   stale_after_s: float) -> dict:
+    """Phase 2. One transaction for the batch; on failure fall back to one transaction per event so a single
+    poisonous event cannot block the others. Failures are recorded and left for the recovery job."""
+    try:
+        _analyse(db, tenant_id, payloads, now, stale_after_s)
+        db.commit()
+        return {"processed": len(payloads), "failed": 0}
+    except Exception:
+        db.rollback()
+        log.exception("analytics failed for a batch of %d event(s); retrying individually", len(payloads))
+    done = failed = 0
+    for p in payloads:
+        try:
+            _analyse(db, tenant_id, [p], now, stale_after_s)
+            db.commit()
+            done += 1
+        except Exception as e:  # noqa: BLE001 - recorded, retried later
+            db.rollback()
+            db.query(ReceivedEvent).filter(ReceivedEvent.tenant_id == tenant_id,
+                                           ReceivedEvent.event_id == p.event_id) \
+                .update({ReceivedEvent.processing_attempts: ReceivedEvent.processing_attempts + 1,
+                         ReceivedEvent.processing_error: f"{type(e).__name__}: {e}"[:300]},
+                        synchronize_session=False)
+            db.commit()
+            failed += 1
+    return {"processed": done, "failed": failed}
+
+
+def reprocess_pending(db: Session, now: datetime, stale_after_s: float, max_attempts: int,
+                      limit: int = 200) -> dict:
+    """Recovery job: re-run phase 2 for durably stored events whose analytics did not complete.
+    Events that failed `max_attempts` times are left in place (dead-lettered) and reported, never deleted."""
+    rows = db.scalars(select(ReceivedEvent).where(ReceivedEvent.processed_at.is_(None),
+                                                  ReceivedEvent.processing_attempts < max_attempts)
+                      .order_by(ReceivedEvent.event_time).limit(limit)).all()
+    by_tenant: dict[str, list[EgressPayload]] = {}
+    for r in rows:
+        by_tenant.setdefault(r.tenant_id, []).append(EgressPayload.model_validate_json(r.payload_json))
+    out = {"picked": len(rows), "processed": 0, "failed": 0}
+    for tenant_id, payloads in by_tenant.items():
+        res = process_events(db, tenant_id, payloads, now, stale_after_s)
+        out["processed"] += res["processed"]
+        out["failed"] += res["failed"]
+    out["dead_lettered"] = db.scalar(select(func.count()).select_from(ReceivedEvent).where(
+        ReceivedEvent.processed_at.is_(None), ReceivedEvent.processing_attempts >= max_attempts))
+    return out
 
 
 def _process(db: Session, p: EgressPayload, now: datetime, thresholds: dict) -> Source | None:

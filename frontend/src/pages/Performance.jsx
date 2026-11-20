@@ -4,6 +4,7 @@ import { Activity, Database, Gauge, Server, Timer, Zap } from 'lucide-react'
 import { api, session } from '../services/api'
 import { usePoll } from '../hooks/usePoll'
 import { CHART, useTheme } from '../services/theme'
+import { useEntryAnimation } from '../components/chartZoom'
 import { EmptyState, ErrorState, KV, LoadingSkeleton, MetricCard, PageHeader, RefreshButton, Reveal, StatusIndicator, Tabs } from '../components/ds'
 import DataTable from '../components/DataTable'
 import { Card, fmtDateTime } from '../components/ui'
@@ -27,6 +28,7 @@ export default function Performance() {
 function Platform() {
   const [theme] = useTheme()
   const c = CHART[theme] || CHART.dark
+  const barAnim = useEntryAnimation('platform')
   const d = usePoll((signal) => api('/platform/health', { signal, expect: 'object' }), 5000)
   if (d.error && !d.data) return <ErrorState error={d.error} onRetry={d.refresh} />
   if (!d.data) return <LoadingSkeleton rows={6} h={40} />
@@ -61,7 +63,7 @@ function Platform() {
                   <YAxis tick={{ fill: c.axis, fontSize: 10 }} stroke={c.grid} allowDecimals={false} width={40} />
                   <Tooltip cursor={{ fill: 'color-mix(in srgb, var(--color-text) 6%, transparent)' }} contentStyle={{ background: c.tipBg, border: `1px solid ${c.tipBorder}`, borderRadius: 8, fontSize: 12 }}
                     labelStyle={{ color: c.axis }} itemStyle={{ color: c.tipText }} formatter={(v) => [v, 'events']} labelFormatter={(l) => `${l}Z`} />
-                  <Bar dataKey="events" fill={c.series[0]} radius={[4, 4, 0, 0]} isAnimationActive={false} />
+                  <Bar dataKey="events" fill={c.series[0]} radius={[4, 4, 0, 0]} isAnimationActive={barAnim} animationDuration={500} activeBar={{ fillOpacity: 0.85 }} />
                 </BarChart>
               </ResponsiveContainer>
             </div>)}

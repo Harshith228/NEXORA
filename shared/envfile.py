@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 
@@ -16,4 +17,5 @@ def load_env_file(path: str | os.PathLike | None) -> None:
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, _, value = line.partition("=")
+        value = re.split(r"\s+#", value, maxsplit=1)[0]     # strip inline " # comment" (keeps "a#b" values)
         os.environ.setdefault(key.strip(), value.strip())

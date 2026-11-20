@@ -29,11 +29,22 @@ def make_engine(db_path: Path | str):
 
     @event.listens_for(engine, "connect")
     def _pragmas(dbapi_conn, _):
+        # pysqlite does not emit BEGIN before SAVEPOINT, so a RELEASE of `begin_nested()` would COMMIT on its
+        # own and break all-or-nothing transactions (documented SQLAlchemy/pysqlite pitfall). Disable the
+        # driver's implicit transaction handling and emit BEGIN IMMEDIATE ourselves (see _begin below).
+        dbapi_conn.isolation_level = None
         cur = dbapi_conn.cursor()
         cur.execute("PRAGMA journal_mode=WAL")
         cur.execute("PRAGMA busy_timeout=15000")
         cur.execute("PRAGMA synchronous=NORMAL")
         cur.close()
+
+    @event.listens_for(engine, "begin")
+    def _begin(conn):
+        # IMMEDIATE takes the write lock up front: concurrent writers (ingest requests, maintenance, lifecycle)
+        # queue on busy_timeout instead of failing with SQLITE_BUSY when a read snapshot cannot be upgraded.
+        # Cost: transactions are serialised — acceptable for the SQLite MVP; revisit with PostgreSQL.
+        conn.exec_driver_sql("BEGIN IMMEDIATE")
 
     return engine
 

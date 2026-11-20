@@ -85,9 +85,12 @@ class SaaSTransport:
         with self.lock:
             if self.token:
                 return
-            resp = self._request("POST", "/api/v1/collectors/register", auth=False, json_body={
-                "tenant_id": self.cfg.tenant_id, "collector_id": self.cfg.collector_id,
-                "enrollment_token": self.cfg.enrollment_token, "version": self.cfg.version})
+            body = {"tenant_id": self.cfg.tenant_id, "collector_id": self.cfg.collector_id,
+                    "enrollment_token": self.cfg.enrollment_token, "version": self.cfg.version}
+            env = getattr(self.cfg, "environment", None)
+            if env:                                   # optional field: omitted unless configured
+                body["environment"] = env
+            resp = self._request("POST", "/api/v1/collectors/register", auth=False, json_body=body)
             if resp.status_code != 200:
                 raise AuthRejected(f"registration rejected: HTTP {resp.status_code} {resp.text[:200]}")
             self._save_credential(resp.json()["collector_token"])

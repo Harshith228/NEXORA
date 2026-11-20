@@ -18,9 +18,11 @@ from sqlalchemy.orm import Session
 from saas_backend.api import serializers as ser
 from saas_backend.database.db import to_iso, utcnow
 from saas_backend.models.models import (Anomaly, AuditLog, Collector, CollectorHeartbeat, HealthTransition, IngestAudit,
-                                        Incident, MetricPoint, ReceivedEvent, Source, Tenant)
+                                        Incident, MetricPoint, ReceivedEvent, RetentionRun, Source, Tenant)
 from saas_backend.security.auth import TenantContext, get_db, tenant_context
 from saas_backend.services.health import tenant_thresholds
+from saas_backend.services.rollups import GRANULARITIES, query_rollups, since_for
+from saas_backend.services.rollups import watermark as rollup_watermark
 from shared.contract import METRIC_LABELS
 
 router = APIRouter(prefix="/api/v1", tags=["insights"])
@@ -256,7 +258,8 @@ def privacy_summary(ctx: TenantContext = Depends(tenant_context), db: Session = 
 @router.get("/security/overview")
 def security_overview(minutes: int = 60, ctx: TenantContext = Depends(tenant_context), db: Session = Depends(get_db)):
     t = ctx.tenant_id
-    since = utcnow() - timedelta(minutes=max(5, min(minutes, 1440)))
+    requested, minutes = minutes, max(5, min(minutes, 1440))          # report the window actually used
+    since = utcnow() - timedelta(minutes=minutes)
     per_source = db.execute(select(MetricPoint.source_id, func.sum(MetricPoint.value), func.max(MetricPoint.value))
                             .where(MetricPoint.tenant_id == t, MetricPoint.metric == "auth_failures",
                                    MetricPoint.event_time >= since).group_by(MetricPoint.source_id)).all()
@@ -268,7 +271,8 @@ def security_overview(minutes: int = 60, ctx: TenantContext = Depends(tenant_con
     anoms = db.scalars(select(Anomaly).where(Anomaly.tenant_id == t, Anomaly.metric == "auth_failures")
                        .order_by(Anomaly.detected_at.desc()).limit(20)).all()
     total = sum(int(r[1] or 0) for r in per_source)
-    return {"minutes": minutes, "failed_logins_total": total, "burst_summaries": bursts,
+    return {"minutes": minutes, "requested_minutes": requested, "max_minutes": 1440,
+            "failed_logins_total": total, "burst_summaries": bursts,
             "active_security_incidents": sum(1 for i in incs if i.status != "resolved"),
             "by_source": sorted([{"source_id": r[0], "role": roles.get(r[0]), "failed_logins": int(r[1] or 0),
                                   "max_per_window": int(r[2] or 0)} for r in per_source],
@@ -281,7 +285,8 @@ def security_overview(minutes: int = 60, ctx: TenantContext = Depends(tenant_con
 def network_overview(minutes: int = 15, ctx: TenantContext = Depends(tenant_context), db: Session = Depends(get_db)):
     t = ctx.tenant_id
     now = utcnow()
-    since = now - timedelta(minutes=max(1, min(minutes, 240)))
+    requested, minutes = minutes, max(1, min(minutes, 240))           # raw-point statistics: at most 4 h
+    since = now - timedelta(minutes=minutes)
     th = tenant_thresholds(db, t)
     out = []
     for s in db.scalars(select(Source).where(Source.tenant_id == t)).all():
@@ -309,7 +314,7 @@ def network_overview(minutes: int = 15, ctx: TenantContext = Depends(tenant_cont
     anoms = db.scalars(select(Anomaly).where(Anomaly.tenant_id == t,
                                              Anomaly.metric.in_(["latency_ms", "packet_loss_pct"]))
                        .order_by(Anomaly.detected_at.desc()).limit(30)).all()
-    return {"minutes": minutes, "sources": out, "thresholds": {k: th[k] for k in ("latency_ms", "packet_loss_pct")},
+    return {"minutes": minutes, "requested_minutes": requested, "max_minutes": 240, "sources": out, "thresholds": {k: th[k] for k in ("latency_ms", "packet_loss_pct")},
             "incidents": [ser.incident(i) for i in incs], "anomalies": [ser.anomaly(a) for a in anoms]}
 
 
@@ -376,3 +381,59 @@ def platform_health(request: Request, ctx: TenantContext = Depends(tenant_contex
         "database": {"engine": "SQLite (WAL)", "ping_ms": round(db_ping, 2), "size_bytes": size,
                      "wal_bytes": os.path.getsize(wal) if os.path.exists(wal) else 0, "row_counts": counts},
     }
+
+
+# ------------------------------------------------------------------ rollups & data lifecycle
+@router.get("/metrics/rollups")
+def metrics_rollups(metric: str, granularity: str = "hour", periods: int = 48, source_id: str | None = None,
+                    ctx: TenantContext = Depends(tenant_context), db: Session = Depends(get_db)):
+    """Historical series from hourly/daily rollups (survives raw-point retention). Tenant-scoped."""
+    if metric not in METRIC_LABELS:
+        raise HTTPException(400, "unknown metric")
+    if granularity not in GRANULARITIES:
+        raise HTTPException(400, "granularity must be 'hour' or 'day'")
+    periods = max(1, min(periods, 24 * 90 if granularity == "hour" else 3650))
+    since = since_for(utcnow(), granularity, periods)
+    rows = query_rollups(db, ctx.tenant_id, metric, granularity, since, source_id)
+    pivot: dict[int, dict] = {}
+    buckets, sources = [], []
+    for r in rows:
+        avg = r.sum / r.count if r.count else None
+        t = int(r.bucket_start.replace(tzinfo=timezone.utc).timestamp() * 1000)
+        pivot.setdefault(t, {"t": t})[r.source_id] = round(avg, 4) if avg is not None else None
+        buckets.append({"bucket_start": to_iso(r.bucket_start), "source_id": r.source_id, "count": r.count,
+                        "avg": avg, "min": r.min, "max": r.max, "anomalous_points": r.anomalous_count})
+        if r.source_id not in sources:
+            sources.append(r.source_id)
+    return {"metric": metric, "granularity": granularity, "since": to_iso(since), "sources": sources,
+            "points": [pivot[k] for k in sorted(pivot)], "buckets": buckets,
+            "note": "Current (incomplete) bucket includes only points merged so far; rollups refresh every lifecycle pass."}
+
+
+@router.get("/platform/data-lifecycle")
+def data_lifecycle(request: Request, ctx: TenantContext = Depends(tenant_context), db: Session = Depends(get_db)):
+    st = request.app.state
+    pol = st.settings.retention
+    t = ctx.tenant_id
+    unprocessed = db.scalar(select(func.count()).select_from(ReceivedEvent).where(
+        ReceivedEvent.tenant_id == t, ReceivedEvent.processed_at.is_(None),
+        ReceivedEvent.processing_attempts < st.settings.processing_max_attempts))
+    dead = db.scalar(select(func.count()).select_from(ReceivedEvent).where(
+        ReceivedEvent.tenant_id == t, ReceivedEvent.processed_at.is_(None),
+        ReceivedEvent.processing_attempts >= st.settings.processing_max_attempts))
+    out = {
+        "schema": st.migration,
+        "retention_policy": {k: getattr(pol, k) for k in pol.__dataclass_fields__},
+        "rollup_watermark_point_id": rollup_watermark(db),
+        "processing": {"pending": unprocessed, "dead_lettered": dead,
+                       "max_attempts": st.settings.processing_max_attempts},
+        "limits": {"max_ingest_bytes": st.settings.max_ingest_bytes, "max_event_bytes": st.settings.max_event_bytes,
+                   "max_heartbeat_bytes": st.settings.max_heartbeat_bytes},
+        "last_pass_at": to_iso(st.lifecycle_last_at),
+        "retention_runs": None,
+    }
+    if ctx.principal.role == "platform_operator":   # cross-tenant deletion counts: operator only
+        out["retention_runs"] = [{"at": to_iso(r.at), "table": r.table_name, "policy": r.policy,
+                                  "cutoff": to_iso(r.cutoff), "deleted": r.deleted}
+                                 for r in db.scalars(select(RetentionRun).order_by(RetentionRun.at.desc()).limit(50)).all()]
+    return out

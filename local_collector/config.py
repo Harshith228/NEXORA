@@ -35,6 +35,11 @@ class CollectorConfig:
     heartbeat_s: float = 5.0
     version: str = VERSION
     include_local_host: bool = False      # add the real machine via psutil
+    environment: str | None = None        # optional deployment label sent at enrollment (production, staging, ...)
+    # local retention (0 = keep forever). The egress audit is the collector's egress EVIDENCE, so it is only
+    # pruned with an explicit policy; outbox rows are pruned only once delivered (never pending/retrying/failed).
+    retention_outbox_delivered_hours: float = 24.0
+    retention_egress_audit_days: float = 0.0
     extra: dict = field(default_factory=dict)
 
     @classmethod
@@ -54,10 +59,13 @@ class CollectorConfig:
             console_port=int(e.get("COLLECTOR_CONSOLE_PORT", "9101")),
             hosts=hosts,
             source_salt=e["COLLECTOR_SOURCE_SALT"],
+            environment=(e.get("COLLECTOR_ENVIRONMENT") or "").strip().lower() or None,
             sample_interval_s=float(e.get("COLLECTOR_SAMPLE_INTERVAL_S", "1")),
             window_s=float(e.get("COLLECTOR_WINDOW_S", "3")),
             heartbeat_s=float(e.get("COLLECTOR_HEARTBEAT_S", "5")),
             include_local_host=e.get("COLLECTOR_INCLUDE_LOCAL_HOST", "false").lower() == "true",
+            retention_outbox_delivered_hours=float(e.get("COLLECTOR_RETENTION_OUTBOX_DELIVERED_HOURS", "24")),
+            retention_egress_audit_days=float(e.get("COLLECTOR_RETENTION_EGRESS_AUDIT_DAYS", "0")),
         )
         cfg.validate()
         return cfg

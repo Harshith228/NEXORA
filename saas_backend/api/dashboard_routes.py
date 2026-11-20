@@ -10,12 +10,11 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from saas_backend.api import serializers as ser
-from saas_backend.config import DEMO_USERS
 from saas_backend.database.db import to_iso, utcnow
 from saas_backend.models.models import (Anomaly, AuditLog, Collector, HealthTransition, Incident, MetricPoint,
                                         PerfSample, ReceivedEvent, Recommendation, Source, Tenant, Threshold, User)
-from saas_backend.security.auth import (Principal, TenantContext, audit, get_db, issue_jwt, require_user,
-                                        tenant_context, verify_password)
+from saas_backend.security.auth import (Principal, TenantContext, audit, get_db, require_permission, require_user,
+                                        tenant_context)
 from saas_backend.services.health import summarise
 from saas_backend.services.performance import performance
 from shared.contract import METRIC_LABELS, METRIC_UNITS
@@ -24,36 +23,7 @@ from shared.health import DEFAULT_THRESHOLDS
 router = APIRouter(prefix="/api/v1", tags=["dashboard"])
 
 
-# ------------------------------------------------------------------ auth
-class LoginRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    username: str = Field(max_length=80)
-    password: str = Field(max_length=200)
-
-
-@router.get("/auth/demo-users")
-def demo_users():
-    return [{"username": u["username"], "role": u["role"], "tenant_id": u["tenant_id"], "display": u["display"]}
-            for u in DEMO_USERS]
-
-
-@router.post("/auth/login")
-def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
-    user = db.scalar(select(User).where(User.username == req.username))
-    if user is None or not verify_password(req.password, user.password_hash):
-        db.add(AuditLog(actor=req.username[:80], action="login_failed", detail="{}"))
-        db.commit()
-        raise HTTPException(401, "invalid username or password")
-    db.add(AuditLog(actor=user.username, tenant_id=user.tenant_id, action="login", detail="{}"))
-    db.commit()
-    return {"token": issue_jwt(user, request.app.state.settings.jwt_secret),
-            "user": {"username": user.username, "display_name": user.display_name, "role": user.role,
-                     "tenant_id": user.tenant_id}}
-
-
-@router.get("/auth/me")
-def me(p: Principal = Depends(require_user)):
-    return {"username": p.username, "role": p.role, "tenant_id": p.tenant_id}
+# auth endpoints (/auth/login, /auth/me, /auth/demo-users, …) live in api/auth_routes.py
 
 
 # ------------------------------------------------------------------ overview
@@ -112,31 +82,20 @@ def metrics_latest(ctx: TenantContext = Depends(tenant_context), db: Session = D
 
 
 @router.get("/metrics/history")
-def metrics_history(metric: str, minutes: int = 10, source_id: str | None = None,
+def metrics_history(request: Request, metric: str, minutes: int = 10, source_id: str | None = None,
+                    before: int | None = None, max_points: int = 600,
                     ctx: TenantContext = Depends(tenant_context), db: Session = Depends(get_db)):
+    """Chart history for 1 minute .. 30 days. `before` (epoch ms) pans back in time; see services/history.py."""
+    from saas_backend.services.history import metric_history
     if metric not in METRIC_LABELS:
         raise HTTPException(400, "unknown metric")
-    minutes = max(1, min(minutes, 240))
-    since = utcnow() - timedelta(minutes=minutes)
-    q = select(MetricPoint.source_id, MetricPoint.value, MetricPoint.event_time, MetricPoint.is_anomalous).where(
-        MetricPoint.tenant_id == ctx.tenant_id, MetricPoint.metric == metric, MetricPoint.event_time >= since)
-    if source_id:
-        q = q.where(MetricPoint.source_id == source_id)
-    rows = db.execute(q.order_by(MetricPoint.event_time)).all()
-    buckets: dict[int, dict] = {}
-    srcs: list[str] = []
-    for r in rows:
-        ms = int(r.event_time.replace(tzinfo=timezone.utc).timestamp() * 1000) // 1000 * 1000
-        b = buckets.setdefault(ms, {"t": ms})
-        b[r.source_id] = r.value
-        if r.is_anomalous:
-            b.setdefault("_anomalous", []).append(r.source_id)
-        if r.source_id not in srcs:
-            srcs.append(r.source_id)
+    if before is not None and before <= 0:
+        raise HTTPException(422, "before must be a positive epoch-millisecond timestamp")
+    h = metric_history(db, ctx.tenant_id, metric, minutes, source_id, before,
+                       request.app.state.settings.retention.metric_points_hours, max_points)
     roles = {s.source_id: s.role for s in db.scalars(select(Source).where(Source.tenant_id == ctx.tenant_id)).all()}
-    return {"metric": metric, "label": METRIC_LABELS[metric], "unit": METRIC_UNITS[metric], "minutes": minutes,
-            "sources": [{"source_id": s, "role": roles.get(s)} for s in srcs],
-            "points": [buckets[k] for k in sorted(buckets)]}
+    return {"metric": metric, "label": METRIC_LABELS[metric], "unit": METRIC_UNITS[metric], **h,
+            "sources": [{"source_id": s, "role": roles.get(s)} for s in h["sources"]]}
 
 
 @router.get("/health")
@@ -275,7 +234,8 @@ def get_thresholds(ctx: TenantContext = Depends(tenant_context), db: Session = D
 
 
 @router.put("/settings/thresholds")
-def put_threshold(upd: ThresholdUpdate, ctx: TenantContext = Depends(tenant_context), db: Session = Depends(get_db)):
+def put_threshold(upd: ThresholdUpdate, ctx: TenantContext = Depends(require_permission("settings:write")),
+                  db: Session = Depends(get_db)):
     if upd.metric not in DEFAULT_THRESHOLDS:
         raise HTTPException(400, "unknown metric")
     if not (0 <= upd.excellent_below < upd.good_below < upd.fair_below):
@@ -290,7 +250,7 @@ def put_threshold(upd: ThresholdUpdate, ctx: TenantContext = Depends(tenant_cont
 
 
 @router.get("/audit")
-def audit_log(limit: int = 50, action: str | None = None, ctx: TenantContext = Depends(tenant_context),
+def audit_log(limit: int = 50, action: str | None = None, ctx: TenantContext = Depends(require_permission("audit:read")),
               db: Session = Depends(get_db)):
     q = select(AuditLog).where(AuditLog.tenant_id == ctx.tenant_id)
     if action:

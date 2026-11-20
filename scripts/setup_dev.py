@@ -48,6 +48,7 @@ def main(force: bool) -> None:
         f"SAAS_JWT_SECRET={secrets.token_urlsafe(32)}",
         "SAAS_ENROLLMENT_TOKENS=" + ",".join(f"{t}:{tok}" for t, tok in tokens.items()),
         "SAAS_DEMO_PASSWORD=Demo#2026",
+        "SAAS_DEMO_MODE=true                      # synthetic demo users/tenants — never enable in production",
         "SAAS_HEARTBEAT_TIMEOUT_S=30",
         "SAAS_STALE_AFTER_S=15",
         "SAAS_CORS_ORIGINS=http://localhost:5173,http://127.0.0.1:5173",

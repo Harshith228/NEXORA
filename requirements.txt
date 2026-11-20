@@ -1,0 +1,13 @@
+# NEXORA Python dependencies (SaaS backend, local collector, tests) — versions verified with Python 3.13.
+#   python -m venv .venv && .venv\Scripts\python -m pip install -r requirements.txt
+fastapi==0.165.0
+uvicorn[standard]==0.54.0
+SQLAlchemy==2.1.9
+alembic==1.20.1
+pydantic==2.14.4
+httpx==0.28.1
+cryptography==50.0.2
+PyJWT==2.15.1
+numpy==2.5.5
+psutil==7.2.2
+pytest==9.2.0

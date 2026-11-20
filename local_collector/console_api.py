@@ -51,6 +51,9 @@ def create_console_app(col) -> FastAPI:  # col: Collector
             "active_scenarios": [{"name": a.name, "target": a.target, "remaining_s": round(a.until - time.time())}
                                  for a in col.scenarios.active()],
             "last_replay": col.last_replay,
+            "retention": {"outbox_delivered_hours": col.cfg.retention_outbox_delivered_hours,
+                          "egress_audit_days": col.cfg.retention_egress_audit_days,
+                          "last_pass": col.last_lifecycle},
         }
 
     @app.get("/local/raw")

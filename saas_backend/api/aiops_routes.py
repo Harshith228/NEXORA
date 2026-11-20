@@ -13,7 +13,7 @@ from saas_backend.correlation.engine import ACTIONS, CORRELATION_WINDOW_S, RULES
 from saas_backend.database.db import to_iso, utcnow
 from saas_backend.models.models import (Anomaly, AuditLog, Incident, MetricPoint, Recommendation, RemediationAction,
                                         Source)
-from saas_backend.security.auth import TenantContext, audit, get_db, tenant_context
+from saas_backend.security.auth import TenantContext, audit, get_db, require_permission, tenant_context
 from shared.contract import METRIC_LABELS
 
 router = APIRouter(prefix="/api/v1/aiops", tags=["aiops"])
@@ -165,7 +165,7 @@ def recommendations(status: str | None = None, ctx: TenantContext = Depends(tena
 
 
 @router.post("/incidents/{incident_id}/acknowledge")
-def acknowledge(incident_id: str, ctx: TenantContext = Depends(tenant_context), db: Session = Depends(get_db)):
+def acknowledge(incident_id: str, ctx: TenantContext = Depends(require_permission("incident:write")), db: Session = Depends(get_db)):
     inc = _incident(db, ctx, incident_id)
     if inc.status == "open":
         inc.status, inc.acknowledged_at = "acknowledged", utcnow()
@@ -175,7 +175,7 @@ def acknowledge(incident_id: str, ctx: TenantContext = Depends(tenant_context), 
 
 
 @router.post("/incidents/{incident_id}/resolve")
-def resolve_incident(incident_id: str, ctx: TenantContext = Depends(tenant_context), db: Session = Depends(get_db)):
+def resolve_incident(incident_id: str, ctx: TenantContext = Depends(require_permission("incident:write")), db: Session = Depends(get_db)):
     inc = _incident(db, ctx, incident_id)
     if inc.status != "resolved":
         resolve(db, inc, utcnow(), "Resolved manually by operator", ctx.principal.username)
@@ -186,7 +186,7 @@ def resolve_incident(incident_id: str, ctx: TenantContext = Depends(tenant_conte
 
 
 @router.post("/incidents/{incident_id}/reopen")
-def reopen_incident(incident_id: str, ctx: TenantContext = Depends(tenant_context), db: Session = Depends(get_db)):
+def reopen_incident(incident_id: str, ctx: TenantContext = Depends(require_permission("incident:write")), db: Session = Depends(get_db)):
     inc = _incident(db, ctx, incident_id)
     if inc.status != "resolved":
         raise HTTPException(409, "only resolved incidents can be reopened")
@@ -198,7 +198,7 @@ def reopen_incident(incident_id: str, ctx: TenantContext = Depends(tenant_contex
 
 
 @router.post("/recommendations/{rec_id}/execute")
-def execute(rec_id: int, ctx: TenantContext = Depends(tenant_context), db: Session = Depends(get_db)):
+def execute(rec_id: int, ctx: TenantContext = Depends(require_permission("remediation:execute")), db: Session = Depends(get_db)):
     """Safe remediation: policy-checked, approval recorded, SIMULATED and reversible."""
     r = _rec(db, ctx, rec_id)
     act = ACTIONS.get(r.action_code)
@@ -224,7 +224,7 @@ def execute(rec_id: int, ctx: TenantContext = Depends(tenant_context), db: Sessi
 
 
 @router.post("/recommendations/{rec_id}/revert")
-def revert(rec_id: int, ctx: TenantContext = Depends(tenant_context), db: Session = Depends(get_db)):
+def revert(rec_id: int, ctx: TenantContext = Depends(require_permission("remediation:execute")), db: Session = Depends(get_db)):
     r = _rec(db, ctx, rec_id)
     rem = db.scalar(select(RemediationAction).where(RemediationAction.tenant_id == ctx.tenant_id,
                                                     RemediationAction.recommendation_id == r.id,

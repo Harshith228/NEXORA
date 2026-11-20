@@ -62,6 +62,8 @@ class Collector:
         self.last_replay: dict | None = None
         self.policy_blocked = 0
         self.payloads_approved = 0
+        self._last_lifecycle = 0.0
+        self.last_lifecycle: dict | None = None
 
     # ================================================================ pipeline
     @property
@@ -106,7 +108,18 @@ class Collector:
         self.window_start = end
         self.window_id = uuid.uuid4().hex[:12]
         self.db.prune()
+        self.maybe_prune_lifecycle()
         return decisions
+
+    def maybe_prune_lifecycle(self, force: bool = False) -> dict | None:
+        """Retention for delivered outbox rows / egress audit, at most once a minute."""
+        now = time.time()
+        if not force and now - self._last_lifecycle < 60:
+            return None
+        self._last_lifecycle = now
+        self.last_lifecycle = self.db.prune_lifecycle(self.cfg.retention_outbox_delivered_hours,
+                                                      self.cfg.retention_egress_audit_days, iso)
+        return self.last_lifecycle
 
     def _latest_secret_line(self) -> str | None:
         r = self.db.one("SELECT body FROM raw_records WHERE has_secret=1 AND kind='log' ORDER BY id DESC LIMIT 1")

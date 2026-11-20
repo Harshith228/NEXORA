@@ -55,7 +55,8 @@ function IsolationCheck({ user, onDone }) {
   const { push } = useToast()
   const [results, setResults] = useState(null)
   const [busy, setBusy] = useState(false)
-  const other = user.tenant_id === 'tenant-alpha' ? 'tenant-beta' : 'tenant-alpha'
+  // a tenant that is not ours: the server must deny it whether or not it exists (no tenant ids are hard-coded)
+  const other = `tenant-isolation-probe-${(user.tenant_id || '').length % 10}`
   async function run() {
     setBusy(true)
     const probes = [
