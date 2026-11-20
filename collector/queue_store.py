@@ -188,6 +188,43 @@ class QueueStore:
         finally:
             connection.close()
 
+    def acked_ids(self, limit: int = 500) -> list[str]:
+        """Most recently delivered payload ids (for post-outage reconciliation)."""
+        connection = self._connect()
+        try:
+            rows = connection.execute("SELECT payload_id FROM outbox WHERE status = 'acked' "
+                                      "ORDER BY acked_at DESC LIMIT ?", (int(limit),)).fetchall()
+            return [row[0] for row in rows]
+        finally:
+            connection.close()
+
+    def retrying_count(self) -> int:
+        """Pending rows that already failed at least one attempt."""
+        connection = self._connect()
+        try:
+            return int(connection.execute("SELECT count(*) FROM outbox WHERE status = 'pending' AND attempts > 0")
+                       .fetchone()[0])
+        finally:
+            connection.close()
+
+    def bump(self, key: str, amount: int = 1) -> None:
+        """Increment a persisted counter (e.g. policy_blocked)."""
+        connection = self._connect()
+        try:
+            connection.execute("INSERT OR IGNORE INTO counters(key, value) VALUES (?, 0)", (key,))
+            connection.execute("UPDATE counters SET value = value + ? WHERE key = ?", (int(amount), key))
+            connection.commit()
+        finally:
+            connection.close()
+
+    def counter(self, key: str) -> int:
+        connection = self._connect()
+        try:
+            row = connection.execute("SELECT value FROM counters WHERE key = ?", (key,)).fetchone()
+            return int(row[0]) if row else 0
+        finally:
+            connection.close()
+
     def get_offset(self) -> int:
         """Return the persisted stream byte offset."""
         connection = self._connect()

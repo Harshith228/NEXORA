@@ -43,6 +43,9 @@ _PAGE = r"""<!doctype html>
   <div class="sub">Local collector view · refreshes every 2 seconds · raw lines stay in the local-only proof section</div>
   <div class="cards" id="counters"></div>
   <h2>Hash chain <span id="chain" class="chain">Checking…</span></h2>
+  <h2>NEXORA SaaS delivery <span id="saasmode" class="badge"></span></h2>
+  <div class="cards" id="saas"></div>
+  <div id="verify" class="sub"></div>
   <h2>Latest payloads</h2><div id="payloads"></div>
   <h2>Redaction proof</h2><div id="proofs"></div>
 <script>
@@ -55,6 +58,17 @@ async function load() {
     const card=node('div','card'); card.append(node('div','label',label)); card.append(node('div','value',c[key])); counters.append(card);
   }
   const chain=document.getElementById('chain'); chain.textContent=h.valid?'VALID':'BROKEN'; chain.className='chain '+(h.valid?'ok':'bad');
+  try {
+    const [s,v]=await Promise.all(['/api/saas/summary','/api/saas/verify-latest?n=8'].map(x=>fetch(x).then(r=>r.json())));
+    document.getElementById('saasmode').textContent = s.enrolled ? ('enrolled · '+esc(s.collector_id)) : 'not enrolled';
+    const saas=document.getElementById('saas'); saas.replaceChildren();
+    for (const [label,val] of [['Delivered',s.delivered],['Duplicates',s.duplicate],['Rejected by SaaS',s.rejected],['Blocked locally',s.blocked],['Reconcile: missing',s.reconcile?s.reconcile.missing:'—']]) {
+      const card=node('div','card'); card.append(node('div','label',label)); card.append(node('div','value',val)); saas.append(card);
+    }
+    const ver=document.getElementById('verify');
+    ver.textContent = v.available ? ('SaaS received-hash check (latest '+v.checked+'): '+v.matched+' match, '+v.mismatched+' mismatch, '+v.not_found+' not found') : ('SaaS check unavailable: '+esc(v.reason));
+    ver.className = 'sub ' + (v.available && v.mismatched===0 && v.not_found===0 ? 'ok' : 'warn');
+  } catch (e) { /* SaaS section is optional */ }
   const payloads=document.getElementById('payloads'); payloads.replaceChildren();
   for(const item of p.payloads||[]) {
     const card=node('article','entry'), head=node('div','entry-head');
@@ -199,6 +213,55 @@ def create_app(data_dir: str | Path | None = None) -> Flask:
                 }
             )
         return jsonify({"proofs": proofs})
+
+    @app.get("/api/saas/summary")
+    def saas_summary() -> Any:
+        """Delivery breakdown as acknowledged by the SaaS (counts only) + last reconcile result."""
+        import credentials
+        entries = _read_jsonl(egress_path)
+        counts = {k: sum(1 for e in entries if e.get("status") == k) for k in ("acked", "duplicate", "rejected", "blocked")}
+        reconcile_file = root / "reconcile.json"
+        reconcile = json.loads(reconcile_file.read_text(encoding="utf-8")) if reconcile_file.exists() else None
+        return jsonify({**credentials.describe(root / "credential.json"), "delivered": counts["acked"],
+                        "duplicate": counts["duplicate"], "rejected": counts["rejected"], "blocked": counts["blocked"],
+                        "reconcile": reconcile})
+
+    @app.get("/api/saas/verify/<event_id>")
+    def saas_verify(event_id: str) -> Any:
+        """Compare the local wire SHA-256 with what the SaaS reports it stored for this event."""
+        return jsonify(_verify([event_id]))
+
+    @app.get("/api/saas/verify-latest")
+    def saas_verify_latest() -> Any:
+        from flask import request
+        n = max(1, min(int(request.args.get("n", 10)), 50))
+        ids = [e["wire"]["event_id"] for e in reversed(_read_jsonl(egress_path))
+               if e.get("status") in ("acked", "duplicate") and isinstance(e.get("wire"), dict)]
+        return jsonify(_verify(list(dict.fromkeys(ids))[:n]))
+
+    def _verify(event_ids: list[str]) -> dict[str, Any]:
+        local = {e["wire"]["event_id"]: e.get("wire_sha256") for e in _read_jsonl(egress_path)
+                 if isinstance(e.get("wire"), dict)}
+        try:
+            from saas_transport import SaasClient
+            client = SaasClient(credential_path=root / "credential.json")
+        except Exception as exc:  # noqa: BLE001 - shown in the panel, never a token
+            return {"available": False, "reason": type(exc).__name__, "checked": 0, "results": []}
+        results = []
+        try:
+            for eid in event_ids:
+                try:
+                    remote = client.received(eid)
+                except Exception as exc:  # noqa: BLE001
+                    return {"available": False, "reason": type(exc).__name__, "checked": 0, "results": []}
+                status = "not_found" if not remote else ("match" if remote.get("payload_sha256") == local.get(eid) else "mismatch")
+                results.append({"event_id": eid, "local_sha256": local.get(eid),
+                                "saas_sha256": remote.get("payload_sha256") if remote else None, "result": status})
+        finally:
+            client.close()
+        return {"available": True, "checked": len(results), "matched": sum(r["result"] == "match" for r in results),
+                "mismatched": sum(r["result"] == "mismatch" for r in results),
+                "not_found": sum(r["result"] == "not_found" for r in results), "results": results}
 
     @app.get("/api/chain")
     def chain() -> Any:

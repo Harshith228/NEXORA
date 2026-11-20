@@ -56,6 +56,13 @@ ANOMALY_Z: float = _float_env("ANOMALY_Z", 3.0)
 BASELINE_MIN_SAMPLES: int = _int_env("BASELINE_MIN_SAMPLES", 20)
 FORCE_OFFLINE_FLAG: str = os.getenv("FORCE_OFFLINE_FLAG", "data/FORCE_OFFLINE_FLAG")
 ALLOW_DEV_DEFAULTS: bool = os.getenv("ALLOW_DEV_DEFAULTS", "").strip().lower() in {"1", "true", "yes", "on"}
+# --- NEXORA SaaS transport (the real protocol). TRANSPORT=legacy keeps the original dummy-ingest flow.
+TRANSPORT: str = os.getenv("COLLECTOR_TRANSPORT", "saas").strip().lower()
+SAAS_URL: str = os.getenv("SAAS_URL", "https://127.0.0.1:8443").rstrip("/")
+CREDENTIAL_PATH: str = os.getenv("CREDENTIAL_PATH", "data/credential.json")
+ENROLLMENT_TOKEN: str = os.getenv("ENROLLMENT_TOKEN", "")              # one-time; only used when not enrolled yet
+COLLECTOR_ENVIRONMENT: str = os.getenv("COLLECTOR_ENVIRONMENT", "").strip().lower()
+BATCH_SIZE: int = _int_env("BATCH_SIZE", 50)
 
 DEFAULT_SECRETS = {"SOURCE_SALT": "change-me", "API_KEY": "dev-key-change-me"}
 
@@ -70,6 +77,16 @@ def require_safe_config() -> None:
     if os.getenv("ALLOW_DEV_DEFAULTS", "").strip().lower() in {"1", "true", "yes", "on"}:
         return
     bad = unsafe_defaults()
+    if os.getenv("COLLECTOR_TRANSPORT", "saas").strip().lower() == "saas":
+        bad = [b for b in bad if b != "API_KEY"]            # the API key is only used by the legacy transport
+        url = os.getenv("SAAS_URL", "https://127.0.0.1:8443")
+        if not url.startswith("https://"):
+            raise SystemExit("refusing to start: SAAS_URL must use https:// (plaintext is refused)")
+        ca = os.getenv("CA_CERT")
+        if not ca or not os.path.exists(ca):
+            raise SystemExit("refusing to start: CA_CERT must point to the CA that signed the SaaS certificate")
+        if os.getenv("VERIFY_TLS", "true").strip().lower() in {"0", "false", "no", "off"}:
+            raise SystemExit("refusing to start: VERIFY_TLS=false is not allowed for the SaaS transport")
     if bad:
         raise SystemExit(
             "refusing to start: default value for " + ", ".join(bad)

@@ -105,6 +105,7 @@ def test_egress_hash_uses_the_shared_canonical_json_including_non_ascii() -> Non
 
 def test_default_secrets_refuse_to_start_unless_dev_defaults_allowed() -> None:
     env = {k: v for k, v in os.environ.items() if k not in ("SOURCE_SALT", "API_KEY", "ALLOW_DEV_DEFAULTS")}
+    env["COLLECTOR_TRANSPORT"] = "legacy"          # legacy transport: both default secrets are relevant
     code = "import config; config.require_safe_config(); print('started')"
     refused = subprocess.run([sys.executable, "-c", code], cwd=COLLECTOR_DIR, env=env, capture_output=True, text=True)
     assert refused.returncode != 0 and "SOURCE_SALT" in refused.stderr and "API_KEY" in refused.stderr

@@ -187,6 +187,7 @@ class TelemetryCollector:
                 contract, contract_dropped = to_contract(clean, host)          # gate 2: strict shared contract
             except ContractError as exc:
                 self.blocked_count += 1
+                self.store.bump("policy_blocked")
                 append_entry("blocked", _safe_blocked_value(clean),
                              [*dropped, {"field": "payload", "reason": str(exc)[:200]}], redactions, path=self.egress_path)
                 continue
@@ -197,6 +198,7 @@ class TelemetryCollector:
                 safety_redactions = [*safety_redactions, *more]
             if blocked:
                 self.blocked_count += 1
+                self.store.bump("policy_blocked")
                 safe_blocked = _safe_blocked_value(clean)
                 append_entry(
                     "blocked",
@@ -230,7 +232,7 @@ class TelemetryCollector:
         sender_thread: threading.Thread | None = None
         if start_sender:
             sender_thread = threading.Thread(
-                target=Sender(self.store, stopper, egress_path=self.egress_path).run,
+                target=make_sender(self.store, stopper, self.egress_path).run,
                 name="collector-sender",
                 daemon=True,
             )
@@ -245,9 +247,35 @@ class TelemetryCollector:
                 sender_thread.join(timeout=5)
 
 
+def make_sender(store: QueueStore, stop_event: threading.Event, egress_path: Path | None):
+    """The real SaaS protocol by default; COLLECTOR_TRANSPORT=legacy keeps the original dummy-ingest sender."""
+    if config.TRANSPORT == "legacy":
+        return Sender(store, stop_event, egress_path=egress_path)
+    from saas_transport import SaasSender
+    return SaasSender(store, stop_event, egress_path=egress_path)
+
+
+def ensure_enrolled() -> None:
+    """Enroll once with ENROLLMENT_TOKEN if no credential is stored yet (SaaS transport only)."""
+    if config.TRANSPORT == "legacy":
+        return
+    import credentials
+    from saas_transport import SaasClient
+    if credentials.load_credential(config.CREDENTIAL_PATH) is not None:
+        return
+    if not config.ENROLLMENT_TOKEN:
+        raise SystemExit("not enrolled: set ENROLLMENT_TOKEN (one-time) or run python -m onboarding.onboard")
+    client = SaasClient()
+    try:
+        client.enroll(config.ENROLLMENT_TOKEN)
+    finally:
+        client.close()
+
+
 def main() -> None:
     """Run the collector until Ctrl+C requests a clean shutdown."""
     config.require_safe_config()
+    ensure_enrolled()
     collector = TelemetryCollector()
     stop_event = threading.Event()
     try:

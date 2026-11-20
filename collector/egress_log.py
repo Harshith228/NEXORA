@@ -14,7 +14,7 @@ EGRESS_PATH = DATA_DIR / "egress.jsonl"
 REDACTION_AUDIT_PATH = DATA_DIR / "redaction_audit.jsonl"
 _APPEND_LOCK = threading.Lock()
 _ZERO_HASH = "0" * 64
-_STATUSES = {"queued", "sent", "retried", "acked", "blocked", "rejected"}
+_STATUSES = {"queued", "sent", "retried", "acked", "duplicate", "blocked", "rejected"}
 _APPEND_STATE: dict[Path, tuple[int, str, int]] = {}
 
 
