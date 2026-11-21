@@ -3,7 +3,8 @@ import { USERS, navigate, signIn, trackErrors } from './helpers'
 
 const ROUTES = ['/', '/infrastructure', '/network', '/security', '/aiops', '/incidents', '/alerts', '/alerts/rules',
   '/notifications/preferences', '/notifications/deliveries', '/collectors', '/privacy', '/tenants', '/fleet-analytics',
-  '/performance', '/settings', '/admin/organizations', '/admin/users', '/admin/access-requests', '/admin/devices', '/account']
+  '/performance', '/settings', '/admin/organizations', '/admin/users', '/admin/access-requests', '/account']
+// '/admin/devices' moved to the NEXORA Collector application (strict split) and is checked separately below
 
 for (const [who, email] of [['operator', USERS.operator], ['tenant admin', USERS.admin], ['responder', USERS.responder], ['viewer', USERS.viewer]]) {
   for (const [vp, width, height] of [['desktop', 1440, 900], ['mobile', 390, 844]]) {
@@ -12,7 +13,7 @@ for (const [who, email] of [['operator', USERS.operator], ['tenant admin', USERS
       await page.setViewportSize({ width, height })
       const errors = trackErrors(page)
       await signIn(page, email)
-      await expect(page).not.toHaveURL(/\/login$/)
+      await expect(page).toHaveURL(/localhost:5173\//)
       for (const route of ROUTES) {
         await navigate(page, route)
         await expect(page.getByRole('heading', { level: 1 }).first(), route).toBeVisible()
@@ -39,6 +40,13 @@ test('navigation: sidebar links reach their pages; nav hides what the role canno
   for (const hidden of ['Users & Access', 'Organizations', 'Fleet Analytics', 'Devices & Enrollment']) {
     await expect(page.getByRole('link', { name: hidden, exact: true })).toHaveCount(0)
   }
+})
+
+test('device enrollment is not part of the SaaS Orchestrator: /admin/devices hands over to the Collector app', async ({ page }) => {
+  await signIn(page, USERS.admin)
+  await expect(page).toHaveURL(/\/$/)
+  await page.goto('/admin/devices')
+  await expect(page).toHaveURL(/:5174\//)
 })
 
 test('unauthenticated API access is refused', async ({ request }) => {

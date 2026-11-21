@@ -1,0 +1,4 @@
+{
+  "type": "commonjs",
+  "description": "e2e specs load as CommonJS: Playwright 1.49 hangs loading ES-module tests under Node 24"
+}

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { APPLICANT_PASSWORD, USERS, createVerifiedApplicant, signIn, trackErrors, unique } from './helpers'
+import { APP, APPLICANT_PASSWORD, ONBOARD, USERS, createVerifiedApplicant, signIn, trackErrors, unique } from './helpers'
 
 async function adminDecides(browser, applicant, decision, role) {
   const ctx = await browser.newContext()
@@ -22,14 +22,14 @@ async function adminDecides(browser, applicant, decision, role) {
 test('create account -> verify -> pending -> request access -> admin approves a different role -> sign in', async ({ page, browser }) => {
   const errors = trackErrors(page)
   const email = unique('e2e-ok-')
-  await page.goto('/login')
+  await page.goto(`${ONBOARD}/login`)
   await page.getByRole('link', { name: 'Create account' }).click()
   await expect(page).toHaveURL(/\/register$/)
   await expect(page.getByText('Platform Operator')).toHaveCount(0)
   await createVerifiedApplicant(page, email)
-  await signIn(page, email, APPLICANT_PASSWORD)
+  await signIn(page, email, APPLICANT_PASSWORD, { via: 'onboard' })
   await expect(page).toHaveURL(/\/request-access$/)                   // pending account: no monitoring app
-  await page.goto('/')
+  await page.goto(`${APP}/`)                                            // the SaaS refuses it -> back to request access
   await expect(page).toHaveURL(/\/request-access$/)
   await page.getByRole('combobox').selectOption({ label: 'Customer Alpha' })
   await expect(page.getByText('Platform Operator')).toHaveCount(0)
@@ -37,7 +37,7 @@ test('create account -> verify -> pending -> request access -> admin approves a 
   await page.getByRole('button', { name: 'Request access' }).click()
   await expect(page.getByText('Waiting for administrator approval')).toBeVisible()
   await adminDecides(browser, email, 'approve', 'Viewer')              // the administrator decides the final role
-  await expect(page).toHaveURL(/\/$/, { timeout: 30_000 })             // the open page notices the approval
+  await expect(page).toHaveURL(/localhost:5173\/$/, { timeout: 30_000 })   // approval noticed -> handed to the SaaS
   await expect(page.getByRole('link', { name: 'Users & Access' })).toHaveCount(0)   // viewer, not admin
   expect(errors).toEqual([])
 })
@@ -45,7 +45,7 @@ test('create account -> verify -> pending -> request access -> admin approves a 
 test('rejected request: the account stays without access and sees the decision', async ({ page, browser }) => {
   const email = unique('e2e-no-')
   await createVerifiedApplicant(page, email)
-  await signIn(page, email, APPLICANT_PASSWORD)
+  await signIn(page, email, APPLICANT_PASSWORD, { via: 'onboard' })
   await expect(page).toHaveURL(/\/request-access$/)
   await page.getByRole('combobox').selectOption({ label: 'Customer Alpha' })
   await page.getByRole('button', { name: 'Request access' }).click()
@@ -54,13 +54,13 @@ test('rejected request: the account stays without access and sees the decision',
   await page.reload()
   await expect(page.getByText('Not approved')).toBeVisible({ timeout: 20_000 })
   await expect(page.getByText('Reason: not on the team roster')).toBeVisible()
-  await page.goto('/incidents')
+  await page.goto(`${APP}/incidents`)
   await expect(page).toHaveURL(/\/request-access$/)
 })
 
 test('sign-in before verifying the e-mail is refused with a clear message', async ({ page }) => {
   const email = unique('e2e-unv-')
-  await page.goto('/register')
+  await page.goto(`${ONBOARD}/register`)
   await page.locator('#fullname').fill('Unverified Person')
   await page.locator('#email').fill(email)
   await page.locator('#new-password').fill(APPLICANT_PASSWORD)
@@ -75,7 +75,7 @@ test('password reset via an administrator-issued single-use link', async ({ page
   // a fresh, approved account so no demo password is ever changed
   const email = unique('e2e-pw-')
   await createVerifiedApplicant(page, email)
-  await signIn(page, email, APPLICANT_PASSWORD)
+  await signIn(page, email, APPLICANT_PASSWORD, { via: 'onboard' })
   await page.getByRole('combobox').selectOption({ label: 'Customer Alpha' })
   await page.getByRole('button', { name: 'Request access' }).click()
   await adminDecides(browser, email, 'approve')
@@ -87,7 +87,7 @@ test('password reset via an administrator-issued single-use link', async ({ page
   const username = email.split('@')[0]
   await admin.getByRole('button', { name: `Reset password of ${username}` }).click()
   await admin.getByRole('button', { name: 'Issue link' }).click()
-  const link = await admin.getByLabel('Link').inputValue()
+  const link = await admin.getByLabel('Link', { exact: true }).inputValue()
   await ctx.close()
   await page.context().clearCookies()
   await page.goto(link)

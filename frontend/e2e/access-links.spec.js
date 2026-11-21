@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { APPLICANT_PASSWORD, USERS, signIn, unique } from './helpers'
+import { APPLICANT_PASSWORD, ONBOARD, USERS, signIn, unique } from './helpers'
 
 test('admin generates a link; an employee requests access through it; the request is attributed; revoke kills the link', async ({ page, browser }) => {
   await signIn(page, USERS.admin)
@@ -9,7 +9,7 @@ test('admin generates a link; an employee requests access through it; the reques
   await page.getByPlaceholder('e.g. SRE team onboarding').fill('e2e link')
   await page.getByPlaceholder('company.com, company.co.uk').fill('example.test')
   await page.getByRole('button', { name: 'Create access link' }).click()
-  const url = await page.getByLabel('Access link').inputValue()
+  const url = await page.getByLabel('Access link', { exact: true }).inputValue()
   expect(url).toMatch(/\/request-access\/org_[A-Za-z0-9_-]+$/)
   await expect(page.getByRole('button', { name: 'Copy access link' }).first()).toBeVisible()   // copy again later
 
@@ -48,7 +48,7 @@ test('admin generates a link; an employee requests access through it; the reques
 })
 
 test('the public Request Access page explains the options and never lists organisations', async ({ page }) => {
-  await page.goto('/login')
+  await page.goto(`${ONBOARD}/login`)
   await page.getByRole('link', { name: 'Request access' }).click()
   await expect(page).toHaveURL(/\/request-access$/)
   await expect(page.getByRole('heading', { name: 'Request access' })).toBeVisible()

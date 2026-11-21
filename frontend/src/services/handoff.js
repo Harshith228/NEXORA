@@ -4,6 +4,12 @@
 import { APP, ONBOARD_URL } from './appContext'
 import { API_BASE, session } from './api'
 
+// role landing page when no specific page was requested (regression: the handoff always landed on '/')
+function landingFor(user) {
+  if (APP !== 'app') return '/'
+  return { platform_operator: '/fleet-analytics', incident_responder: '/incidents' }[user?.role] || '/'
+}
+
 const KEY = `nexora.handoff.${APP}`
 
 function b64url(bytes) {
@@ -23,13 +29,14 @@ async function challengeFor(verifier) {
 export const redirectUri = () => `${window.location.origin}/auth/callback`
 
 /** Send the browser to the onboarding site to sign in (or reuse its session) and come back with a code. */
-export async function startLogin(next) {
+export async function startLogin(next, { expired = false } = {}) {
   const verifier = randomString(48)
   const state = randomString(16)
   const target = typeof next === 'string' && next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/auth/') ? next : '/'
   try { sessionStorage.setItem(KEY, JSON.stringify({ verifier, state, next: target })) } catch { /* private mode: continue */ }
   const challenge = await challengeFor(verifier)
   const q = new URLSearchParams({ app: APP, redirect_uri: redirectUri(), state, code_challenge: challenge, code_challenge_method: 'S256' })
+  if (expired) q.set('notice', 'expired')          // the onboarding sign-in page shows a one-time "session expired"
   window.location.assign(`${ONBOARD_URL}/continue?${q}`)
 }
 
@@ -51,5 +58,6 @@ export async function completeLogin() {
   if (!res.ok) throw new Error(res.status === 403 ? 'Your account is not authorised for this application.' : 'Sign-in could not be completed. Please try again.')
   session.clear()
   session.set(data.token, data.user)
-  return pending.next || '/'
+  const next = pending.next || '/'
+  return next === '/' ? landingFor(data.user) : next
 }

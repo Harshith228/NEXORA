@@ -57,13 +57,15 @@ export function RequireSession({ children }) {
   const [state, setState] = useState(session.token ? 'ok' : 'checking')
   useEffect(() => {
     if (state !== 'checking') return
+    const hadUser = !!session.user        // read BEFORE awaiting: a second (StrictMode) run must not see it cleared
     refreshSession().then((ok) => {
-      if (!ok && session.user) { session.clear(); markSessionExpired() }
-      setState(ok ? 'ok' : 'anonymous')
+      const hadSession = !ok && hadUser
+      if (hadSession) { session.clear(); markSessionExpired() }
+      setState(ok ? 'ok' : hadSession ? 'expired' : 'anonymous')
     })
   }, [state])
   useEffect(() => {
-    if (state === 'anonymous') startLogin(location.pathname + location.search)
+    if (state === 'anonymous' || state === 'expired') startLogin(location.pathname + location.search, { expired: state === 'expired' })
   }, [state, location])
   if (state === 'ok') return children
   return <div className="p-6"><LoadingSkeleton rows={6} h={36} /></div>

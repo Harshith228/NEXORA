@@ -18,7 +18,8 @@ function capturePending() {
   const q = new URLSearchParams(window.location.search)
   if (q.get('app') && q.get('redirect_uri') && q.get('code_challenge')) {
     const req = { app: q.get('app'), redirect_uri: q.get('redirect_uri'), state: q.get('state') || '',
-      code_challenge: q.get('code_challenge'), code_challenge_method: q.get('code_challenge_method') || 'S256' }
+      code_challenge: q.get('code_challenge'), code_challenge_method: q.get('code_challenge_method') || 'S256',
+      notice: q.get('notice') === 'expired' ? 'expired' : undefined }
     try { sessionStorage.setItem(PENDING, JSON.stringify(req)) } catch { /* ignore */ }
     window.history.replaceState(null, '', '/continue')
     return req
@@ -38,21 +39,35 @@ export default function Continue() {
       const pending = capturePending()
       const ok = session.token ? true : await refreshSession()
       if (cancelled) return
-      if (!ok) { nav('/login', { replace: true, state: { from: '/continue' } }); return }
+      if (!ok) {
+        const notice = pending?.notice === 'expired' ? 'Your session expired. Please sign in again.' : undefined
+        if (pending?.notice) {               // one-time: the notice is not replayed after this sign-in
+          try { sessionStorage.setItem(PENDING, JSON.stringify({ ...pending, notice: undefined })) } catch { /* ignore */ }
+        }
+        nav('/login', { replace: true, state: { from: '/continue', notice } }); return
+      }
       try {
         if (pending) {
           try { sessionStorage.removeItem(PENDING) } catch { /* ignore */ }
-          const r = await api('/identity/authorize', { method: 'POST', body: pending, expect: 'object' })
+          const { notice: _n, ...authReq } = pending                // UI-only field, never sent to the server
+          const r = await api('/identity/authorize', { method: 'POST', body: authReq, expect: 'object' })
           window.location.assign(r.redirect)                      // back to the app with a one-time code
           return
         }
         const d = await api('/identity/destinations', { expect: 'object' })
         if (d.applicant) { nav('/request-access', { replace: true }); return }
+        if ((d.destinations || []).length === 1) {               // exactly one authorised application: go straight there
+          window.location.assign(`${d.destinations[0].url}/auth/start`)
+          return
+        }
         setData(d); setState('choose')
       } catch (e) {
         setError(e.status === 403 ? 'Your account is not authorised for that application. Choose one of the applications below.'
           : e.status === 400 ? 'That application link is not allowed. Choose one of the applications below.' : 'Something went wrong. Please try again.')
-        try { setData(await api('/identity/destinations', { expect: 'object' })) } catch { /* ignore */ }
+        let d = null
+        try { d = await api('/identity/destinations', { expect: 'object' }) } catch { /* ignore */ }
+        if (d?.applicant) { nav('/request-access', { replace: true }); return }   // no organisation yet
+        setData(d)
         setState('choose')
       }
     })()

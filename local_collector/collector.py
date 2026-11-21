@@ -208,6 +208,8 @@ class Collector:
               "payloads_approved_total": self.payloads_approved}
         if self.connectivity.get("last_ok_at"):
             hb["last_successful_send_at"] = self.connectivity["last_ok_at"]
+        # schema 1.2 label: this fleet simulator generates synthetic hosts; with the real local host added it is hybrid
+        hb["telemetry_mode"] = "hybrid" if self.cfg.include_local_host else "synthetic"
         HeartbeatPayload.model_validate(hb)
         canonical = canonical_json(hb)
         decision = PolicyDecision(allowed=True, canonical=canonical, sha256=sha256_hex(canonical),

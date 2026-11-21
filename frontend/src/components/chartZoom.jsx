@@ -72,7 +72,9 @@ export function useChartZoom(points, resetKey) {
   }
   return {
     domain, sel, visible, chartProps, zoomed: !!domain, extent,
-    xDomain: domain || ['dataMin', 'dataMax'],
+    // explicit numeric extent: with 'dataMin'/'dataMax' a child series carrying its own data (the anomaly Scatter)
+    // made recharts compute the axis from that series alone, collapsing the time axis onto the anomaly instant
+    xDomain: domain || extent || ['dataMin', 'dataMax'],
     zoomIn: () => zoomBy(0.5), zoomOut: () => (domain ? zoomBy(2) : null), reset: () => setDomain(null),
     panLeft: () => panBy(-0.5), panRight: () => panBy(0.5),
   }

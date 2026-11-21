@@ -1,6 +1,10 @@
 import { expect } from '@playwright/test'
 
 export const DEMO_PASSWORD = process.env.E2E_DEMO_PASSWORD || 'Demo#2026'      // synthetic demo-mode password
+export const APP = process.env.E2E_BASE_URL || 'http://localhost:5173'           // SaaS Orchestrator
+export const ONBOARD = process.env.E2E_ONBOARD_URL || 'http://localhost:5175'     // the only sign-in page
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&')
+export const ONBOARD_LOGIN = new RegExp(`^${escapeRe(ONBOARD)}/login$`)
 export const USERS = {
   operator: 'operator@nexora.demo.test',
   admin: 'admin@alpha.demo.test',
@@ -18,8 +22,15 @@ export function trackErrors(page) {
   return errors
 }
 
-export async function signIn(page, email, password = DEMO_PASSWORD, { remember = false } = {}) {
-  await page.goto('/login')
+/** Sign in through the unified onboarding site. via 'app' (default) starts at the SaaS Orchestrator and is handed
+ *  back to it with a one-time code; via 'onboard' signs in on the onboarding site itself (accounts without an app). */
+export async function signIn(page, email, password = DEMO_PASSWORD, { remember = false, via = 'app' } = {}) {
+  if (via === 'app' && !page.url().startsWith(ONBOARD)) {
+    await page.goto(`${APP}/`)
+    await page.waitForURL(ONBOARD_LOGIN)
+  } else if (!ONBOARD_LOGIN.test(page.url())) {
+    await page.goto(`${ONBOARD}/login`)
+  }
   await page.locator('#identifier').fill(email)
   await page.locator('#password').fill(password)
   if (remember) await page.getByRole('checkbox').check()
@@ -38,7 +49,7 @@ export async function navigate(page, path) {
 
 /** Create + verify an applicant account through the UI (demo mode shows the verification link on screen). */
 export async function createVerifiedApplicant(page, email, name = 'E2E Applicant') {
-  await page.goto('/register')
+  await page.goto(`${ONBOARD}/register`)
   await page.locator('#fullname').fill(name)
   await page.locator('#email').fill(email)
   await page.locator('#new-password').fill(APPLICANT_PASSWORD)

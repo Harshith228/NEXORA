@@ -196,3 +196,10 @@ def test_security_headers_on_api_responses(client):
         assert r.headers.get(k) == v, k
     assert "max-age=" in r.headers["Strict-Transport-Security"]
     assert "frame-ancestors 'none'" in r.headers["Content-Security-Policy"]
+
+
+def test_aiops_method_lists_every_rule_including_event_signal_rules(client):
+    r = client.get("/api/v1/aiops/method", headers=login(client))
+    assert r.status_code == 200, r.text                       # regression: KeyError on event-signal rules -> 500
+    rules = {x["id"]: x for x in r.json()["correlation_rules"]}
+    assert "R-DB-01" in rules and "R-NET-04" in rules and all(x["requires"] for x in rules.values())

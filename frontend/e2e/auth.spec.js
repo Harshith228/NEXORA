@@ -1,16 +1,16 @@
 import { expect, test } from '@playwright/test'
-import { USERS, expectNoEmptyAlerts, signIn, trackErrors } from './helpers'
+import { APP, ONBOARD, ONBOARD_LOGIN, USERS, expectNoEmptyAlerts, signIn, trackErrors } from './helpers'
 
 test.describe('sign-in page', () => {
   test('loads without any alert, also after a refresh (regression: empty red notification)', async ({ page }) => {
     const errors = trackErrors(page)
-    await page.goto('/login')
+    await page.goto(`${ONBOARD}/login`)
     await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
     await expect(page.getByRole('alert')).toHaveCount(0)
     await page.reload()
     await expect(page.getByRole('alert')).toHaveCount(0)
-    await page.goto('/admin/users')                                    // protected route while signed out
-    await expect(page).toHaveURL(/\/login$/)
+    await page.goto(`${APP}/admin/users`)                              // protected route while signed out
+    await expect(page).toHaveURL(ONBOARD_LOGIN)                        // -> the unified sign-in page
     await expectNoEmptyAlerts(page)
     await expect(page.getByRole('alert')).toHaveCount(0)
     expect(errors).toEqual([])
@@ -28,7 +28,7 @@ test.describe('sign-in page', () => {
   })
 
   test('show / hide password', async ({ page }) => {
-    await page.goto('/login')
+    await page.goto(`${ONBOARD}/login`)
     await page.locator('#password').fill('secret-value')
     await expect(page.locator('#password')).toHaveAttribute('type', 'password')
     await page.getByRole('button', { name: 'Show password' }).click()
@@ -49,9 +49,9 @@ test.describe('sign-in page', () => {
     await expect(page).toHaveURL(/\/$/)
     await page.getByRole('button', { name: 'User menu' }).click()
     await page.getByRole('menuitem', { name: 'Sign out' }).click()
-    await expect(page).toHaveURL(/\/login$/)
-    await page.goto('/incidents')
-    await expect(page).toHaveURL(/\/login$/)
+    await expect(page).toHaveURL(ONBOARD_LOGIN)
+    await page.goto(`${APP}/incidents`)
+    await expect(page).toHaveURL(ONBOARD_LOGIN)                        // both sessions ended
   })
 
   test('an expired session sends the user to sign-in with a one-time notice', async ({ page, context }) => {
@@ -59,22 +59,25 @@ test.describe('sign-in page', () => {
     await expect(page).toHaveURL(/\/$/)
     await context.clearCookies()                                       // refresh token gone = session over
     await page.reload()
-    await expect(page).toHaveURL(/\/login$/)
+    await expect(page).toHaveURL(ONBOARD_LOGIN)
     await expect(page.getByRole('status')).toContainText('Your session expired')
     await page.reload()
     await expect(page.getByRole('status')).toHaveCount(0)               // one-time
   })
 
-  test('remember me sets a persistent HttpOnly cookie; otherwise a browser-session cookie', async ({ page, context }) => {
+  test('remember me sets a persistent HttpOnly sign-in cookie; otherwise a browser-session cookie', async ({ page, context }) => {
     await signIn(page, USERS.viewer)
     await expect(page).toHaveURL(/\/$/)
-    let c = (await context.cookies()).find((x) => x.name === 'nexora_refresh')
-    expect(c.httpOnly && c.secure && c.sameSite === 'Strict').toBe(true)
-    expect(c.expires).toBe(-1)
+    const cookies = await context.cookies()
+    for (const name of ['nexora_refresh_onboard', 'nexora_refresh']) {   // one independent session per application
+      const c = cookies.find((x) => x.name === name)
+      expect(c && c.httpOnly && c.secure && c.sameSite === 'Strict', name).toBe(true)
+    }
+    expect(cookies.find((x) => x.name === 'nexora_refresh_onboard').expires).toBe(-1)
     await context.clearCookies()
     await signIn(page, USERS.viewer, undefined, { remember: true })
     await expect(page).toHaveURL(/\/$/)
-    c = (await context.cookies()).find((x) => x.name === 'nexora_refresh')
+    const c = (await context.cookies()).find((x) => x.name === 'nexora_refresh_onboard')
     expect(c.expires).toBeGreaterThan(Date.now() / 1000 + 86400)
   })
 })

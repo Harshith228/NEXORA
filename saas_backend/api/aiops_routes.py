@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from saas_backend.ai_engine.detector import DETECT, METHOD, WARMUP_POINTS, Z_IMMEDIATE, Z_SUSTAINED, current_baselines
 from saas_backend.api import serializers as ser
-from saas_backend.correlation.engine import ACTIONS, CORRELATION_WINDOW_S, RULES, resolve
+from saas_backend.correlation.engine import ACTIONS, CORRELATION_WINDOW_S, RULES, label_of, resolve
 from saas_backend.database.db import to_iso, utcnow
 from saas_backend.models.models import (Anomaly, AuditLog, Incident, MetricPoint, Recommendation, RemediationAction,
                                         Source)
@@ -45,7 +45,9 @@ def method():
                   "min_absolute_deviation": {m: s.min_delta for m, s in DETECT.items()}},
         "correlation": f"Same pseudonymous source (or network signals on the same collector) within "
                        f"{CORRELATION_WINDOW_S}s → one incident; ordered rule signatures choose the hypothesis.",
-        "correlation_rules": [{"id": r.id, "requires": sorted(METRIC_LABELS[m] for m in r.requires), "title": r.title,
+        # label_of: metric AND event signals (db_unavailable, service_down, ...) - METRIC_LABELS[...] crashed on those
+        "correlation_rules": [{"id": r.id, "requires": sorted(label_of(m) for m in r.requires),
+                               "any_of": sorted(label_of(m) for m in r.any_of), "title": r.title,
                                "probable_cause": r.cause, "actions": list(r.actions)} for r in RULES],
     }
 
