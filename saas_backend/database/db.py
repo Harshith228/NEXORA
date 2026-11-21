@@ -23,7 +23,13 @@ def to_iso(dt: datetime | None) -> str | None:
     return dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{dt.microsecond // 1000:03d}Z"
 
 
-def make_engine(db_path: Path | str):
+def make_engine(db_path: Path | str, immediate: bool = True):
+    """immediate=True (default): every transaction takes the write lock up front (BEGIN IMMEDIATE) - all writers.
+    immediate=False: the READ engine used for GET requests. No explicit BEGIN: each statement runs on its own
+    (autocommit), so dashboard reads never queue behind the single SQLite write lock (WAL lets readers run while a
+    writer commits). The rare write from a GET (e.g. an access-denied audit row) is a single statement and still
+    waits on busy_timeout. Regression: reads used to take the write lock too, so every dashboard request queued
+    behind collector ingestion -> multi-second page loads, pool exhaustion and "database is locked"."""
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False, "timeout": 15})
 
@@ -38,6 +44,9 @@ def make_engine(db_path: Path | str):
         cur.execute("PRAGMA busy_timeout=15000")
         cur.execute("PRAGMA synchronous=NORMAL")
         cur.close()
+
+    if not immediate:
+        return engine
 
     @event.listens_for(engine, "begin")
     def _begin(conn):

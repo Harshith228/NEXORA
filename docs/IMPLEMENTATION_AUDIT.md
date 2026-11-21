@@ -35,7 +35,7 @@ Status vocabulary used below:
 | Network increase anomaly | **By design: none** | `net_mbps` is scored for collapses only; the live 121 Mbps burst was received and charted but is not an anomaly. |
 | Alert-rule UI for 1.2 metrics | **Not done** | AlertRules.jsx still lists the 1.0 metrics only. |
 | Multi-instance rate limiting | **Not done** | Limiters are in-process. |
-| Production database | **Not done** | SQLite (dev) reports "database is locked" under extreme load (see §5). |
+| Production database | **Not done** | SQLite is the dev database; PostgreSQL is the production target (only the URL changes). |
 | Public hosting | **Not done** | The stack runs on this machine (localhost); no public deployment was made. |
 
 ## 3. Live test evidence (this machine)
@@ -97,7 +97,7 @@ not counted.
 
 | Suite | Result |
 |---|---|
-| Backend pytest (`tests/`) | **128 passed** (was 115 at the start of this round) |
+| Backend pytest (`tests/`) | **130 passed** (was 115 at the start of this round) |
 | Collector pytest (`collector/tests`) | **113 passed** (was 101) |
 | Vitest (`frontend`) | **20 passed** (was 13) |
 | Playwright (`npx playwright test --config e2e/playwright.config.js`, against the running stack) | Last clean full run: 29 / 33; the 4 failures (3 chart, 1 password-reset selector) were fixed and re-run individually: 5 / 5 chart, 1 / 1 reset passed. A final full re-run overlapped with the pytest suite and had load-related timeouts; not claimed as passing. |
@@ -122,8 +122,14 @@ Bugs found and fixed by this round's regression run (all now covered by tests):
 * The SaaS trusts the collector's `data_origin` label after enrollment (it cannot independently prove a value was
   measured); the label is enum-validated and a forged value is dropped locally.
 * Alert rules UI (AlertRules.jsx) does not yet list the 1.2 metrics as threshold targets.
-* SQLite dev database: "database is locked" errors under extreme load (all-core CPU stress, browser test bursts);
-  WAL + 15 s busy timeout are set; collectors retry from their outbox so telemetry is not lost.
+* FIXED 2026-11-21 (performance audit): every request – including dashboard reads – took the SQLite write lock
+  (BEGIN IMMEDIATE), so pages queued behind collector ingestion (1,432 "database is locked"/pool-timeout errors,
+  collector retry queues of 69/16, page loads up to ~2 s). GET requests now use a read engine without the write lock;
+  writes keep BEGIN IMMEDIATE. After the fix: 0 lock errors, retry queues 0, Fleet Analytics 1,884 -> 856 ms to idle,
+  slowest API call 841 -> ~200-290 ms (`tests/test_db_concurrency.py`). Dashboard values re-verified against the DB and
+  the OS (memory 88.7 vs 89.0 %, disk 51.0 = 51.0 %, chart 163 = 163 points, counts equal).
+* The development servers (Vite) load ~33 modules per refresh and React StrictMode issues each request twice; a
+  production build removes both.
 
 ## 6. Commits
 

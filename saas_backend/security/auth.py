@@ -73,7 +73,9 @@ def issue_jwt(user: User, secret: str, minutes: float = 15) -> str:
 
 # ----------------------------------------------------------------------- dependencies
 def get_db(request: Request):
-    db: Session = request.app.state.SessionLocal()
+    # reads (GET/HEAD) never take the write lock; every other method gets an IMMEDIATE (write-locked) transaction
+    factory = getattr(request.app.state, "ReadSessionLocal", None) if request.method in ("GET", "HEAD") else None
+    db: Session = (factory or request.app.state.SessionLocal)()
     try:
         yield db
     finally:

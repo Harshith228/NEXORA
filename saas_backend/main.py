@@ -98,6 +98,9 @@ def create_app(settings: Settings) -> FastAPI:
     app.state.settings = settings
     app.state.engine = engine
     app.state.SessionLocal = SessionLocal
+    # GET/HEAD requests read through their own pool without taking the SQLite write lock (see database/db.py)
+    app.state.read_engine = make_engine(settings.db_path, immediate=False)
+    app.state.ReadSessionLocal = make_session_factory(app.state.read_engine)
     app.state.migration = migration
     app.state.lifecycle_last = None
     app.state.login_limiter = LoginRateLimiter(settings.login_ip_max_failures, settings.login_ip_window_s)
