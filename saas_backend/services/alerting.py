@@ -31,7 +31,11 @@ from saas_backend.services.notifications import (PLATFORM_SCOPE, active_maintena
                                                  plan_notifications)
 from shared.contract import METRIC_LABELS, METRIC_UNITS
 
-METRIC_RULE_METRICS = ("cpu_pct", "mem_pct", "disk_pct", "packet_loss_pct", "latency_ms", "app_response_ms")
+METRIC_RULE_METRICS = ("cpu_pct", "mem_pct", "disk_pct", "packet_loss_pct", "latency_ms", "app_response_ms",
+                       "net_mbps",
+                       # contract 1.2 (real hosts): rates and per-window deltas
+                       "disk_read_mb_s", "disk_write_mb_s", "disk_iops", "net_pkts_in_s", "net_pkts_out_s",
+                       "net_errors", "net_drops")
 EVENT_TYPES = {"collector_offline": "collector", "critical_incident": "incident", "security_incident": "security"}
 CONDITIONS = {"gt": operator.gt, "gte": operator.ge, "lt": operator.lt, "lte": operator.le}
 COND_TEXT = {"gt": ">", "gte": "≥", "lt": "<", "lte": "≤"}

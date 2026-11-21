@@ -22,4 +22,5 @@ export async function local(collectorId, path, { method = 'GET', body, signal } 
 export const COLLECTORS = [
   { id: 'col-alpha-01', tenant: 'tenant-alpha', label: 'Customer Alpha' },
   { id: 'col-beta-01', tenant: 'tenant-beta', label: 'Customer Beta' },
+  { id: 'col-gamma-01', tenant: 'tenant-customer-gamma', label: 'Customer Gamma' },
 ]

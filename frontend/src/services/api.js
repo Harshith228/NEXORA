@@ -119,6 +119,6 @@ export async function api(path, { method = 'GET', body, tenantOverride, signal, 
 // Configure with VITE_LOCAL_COLLECTORS='{"tenant-x":["col-x-01"]}'. The synthetic demo mapping applies only in dev.
 function localCollectors() {
   try { if (import.meta.env.VITE_LOCAL_COLLECTORS) return JSON.parse(import.meta.env.VITE_LOCAL_COLLECTORS) } catch { /* ignore */ }
-  return import.meta.env.DEV ? { 'tenant-alpha': ['col-alpha-01'], 'tenant-beta': ['col-beta-01'] } : {}
+  return import.meta.env.DEV ? { 'tenant-alpha': ['col-alpha-01'], 'tenant-beta': ['col-beta-01'], 'tenant-customer-gamma': ['col-gamma-01'] } : {}
 }
 export const LOCAL_COLLECTORS = localCollectors()

@@ -7,7 +7,9 @@ import { ConfirmationDialog, Modal, PageHeader, RefreshButton, Segmented } from 
 import { useToast } from '../components/Toast'
 import { Card, ErrorBox, SeverityBadge, Spinner } from '../components/ui'
 
-const METRICS = [['cpu_pct', 'CPU %'], ['mem_pct', 'Memory %'], ['disk_pct', 'Disk %'], ['packet_loss_pct', 'Packet loss %'], ['latency_ms', 'Network latency (ms)'], ['app_response_ms', 'App response (ms)']]
+const METRICS = [['cpu_pct', 'CPU %'], ['mem_pct', 'Memory %'], ['disk_pct', 'Disk %'], ['packet_loss_pct', 'Packet loss %'], ['latency_ms', 'Network latency (ms)'], ['app_response_ms', 'App response (ms)'],
+  ['net_mbps', 'Bandwidth (Mbps)'], ['disk_write_mb_s', 'Disk write (MB/s)'], ['disk_read_mb_s', 'Disk read (MB/s)'], ['disk_iops', 'Disk I/O (ops/s)'],
+  ['net_pkts_in_s', 'Packets in (/s)'], ['net_pkts_out_s', 'Packets out (/s)'], ['net_errors', 'Network errors (per window)'], ['net_drops', 'Network drops (per window)']]
 const EVENTS = [['critical_incident', 'Critical incident open'], ['collector_offline', 'Collector offline'], ['security_incident', 'Security incident open']]
 const COND = { gt: '>', gte: '≥', lt: '<', lte: '≤' }
 const EMPTY = { name: '', description: '', kind: 'metric', metric: 'cpu_pct', event_type: 'critical_incident', condition: 'gt', threshold: 90,

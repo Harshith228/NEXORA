@@ -45,6 +45,7 @@ export default defineConfig(({ mode }) => {
       '/agent': { target: env.NEXORA_AGENT_URL || 'http://127.0.0.1:5000', rewrite: (p) => p.replace(/^\/agent/, '') },
       '/collector/col-alpha-01': { target: 'http://127.0.0.1:9101', rewrite: (p) => p.replace(/^\/collector\/col-alpha-01/, '') },
       '/collector/col-beta-01': { target: 'http://127.0.0.1:9102', rewrite: (p) => p.replace(/^\/collector\/col-beta-01/, '') },
+      '/collector/col-gamma-01': { target: 'http://127.0.0.1:9103', rewrite: (p) => p.replace(/^\/collector\/col-gamma-01/, '') },
     },
   },
   preview: { port: 5174 },
